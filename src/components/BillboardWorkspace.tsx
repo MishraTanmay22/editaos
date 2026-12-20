@@ -5,14 +5,15 @@ import { BillboardPipeline } from '@/engine/BillboardPipeline';
 import {
   DEFAULT_TEXT_LAYER_ID,
   createDefaultBillboardConfig,
+  createTextLayer,
+  removeTextLayer,
   setLayerVisibility,
   setTextLayerOrder,
   updateTextLayer,
 } from '@/engine/billboard/BillboardConfig';
+import Phase3Controls from './editor/Phase3Controls';
 import {
   DEFAULT_MASK_REFINEMENT,
-  SUPPORTED_FONTS,
-  SUPPORTED_FONT_WEIGHTS,
   type BillboardConfig,
   type InferenceBackend,
   type MaskRefinementConfig,
@@ -20,8 +21,6 @@ import {
   type PlaybackState,
   type PreviewQuality,
   type SegmentationMetrics,
-  type TextAlignment,
-  type TextCase,
   type TextLayerConfig,
   type VideoMetadata,
   type WorkerLifecycleState,
@@ -81,14 +80,18 @@ export default function BillboardWorkspace() {
     processedFrames: 0,
     lastFrameTimestampMs: 0,
   });
-  const [hexDraft, setHexDraft] = useState('#D4F94B');
+  const [activeLayerId, setActiveLayerId] = useState<string>(DEFAULT_TEXT_LAYER_ID);
   const isDraggingTextRef = useRef(false);
 
   const textLayer = useMemo<TextLayerConfig | undefined>(() => {
-    return billboardConfig.layers.find(
-      (l): l is TextLayerConfig => l.type === 'text' && l.id === DEFAULT_TEXT_LAYER_ID
+    const match = billboardConfig.layers.find(
+      (l): l is TextLayerConfig => l.type === 'text' && l.id === activeLayerId
     );
-  }, [billboardConfig]);
+    return (
+      match ??
+      billboardConfig.layers.find((l): l is TextLayerConfig => l.type === 'text')
+    );
+  }, [billboardConfig, activeLayerId]);
 
   useEffect(() => {
     const pipeline = new BillboardPipeline({
@@ -141,13 +144,14 @@ export default function BillboardWorkspace() {
 
   const updateText = useCallback(
     (updates: Partial<Omit<TextLayerConfig, 'id' | 'type'>>) => {
+      const targetId = textLayer?.id ?? DEFAULT_TEXT_LAYER_ID;
       setBillboardConfig((prev) => {
-        const next = updateTextLayer(prev, DEFAULT_TEXT_LAYER_ID, updates);
+        const next = updateTextLayer(prev, targetId, updates);
         pipelineRef.current?.updateBillboardConfig(next);
         return next;
       });
     },
-    []
+    [textLayer]
   );
 
   const handleFile = useCallback(async (file: File) => {
@@ -194,9 +198,9 @@ export default function BillboardWorkspace() {
       <header className="border-b border-zinc-800 px-6 py-3 flex flex-wrap items-center justify-between gap-4 bg-zinc-900/60">
         <div className="flex items-center gap-3">
           <span className="text-sm font-semibold tracking-wide uppercase text-zinc-100">
-            Billboard — Phase 2
+            Billboard — Phase 3
           </span>
-          <span className="text-xs text-zinc-400">Local Compositing Engine</span>
+          <span className="text-xs text-zinc-400">Dynamic Typography &amp; Colour Intelligence</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
@@ -466,292 +470,69 @@ export default function BillboardWorkspace() {
 
         {/* Controls Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Typography Controls */}
+          {/* Phase 3 Tabbed Controls */}
           {textLayer && (
-            <div className="lg:col-span-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-200">Billboard Typography</span>
-                <div className="flex items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextFront = !textInFront;
-                      setTextInFront(nextFront);
-                      applyBillboardConfig(
-                        setTextLayerOrder(billboardConfig, DEFAULT_TEXT_LAYER_ID, nextFront)
-                      );
-                    }}
-                    className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
-                  >
-                    {textInFront ? 'Send Behind Speaker' : 'Bring In Front (Debug)'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyBillboardConfig(createDefaultBillboardConfig())}
-                    className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
-                  >
-                    Reset
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <label className="sm:col-span-2 flex flex-col gap-1 text-xs">
-                  <span className="text-zinc-400">Text Content (Multiline)</span>
-                  <textarea
-                    rows={2}
-                    value={textLayer.content}
-                    onChange={(e) => updateText({ content: e.target.value })}
-                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100 resize-none"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-zinc-400">Font Family</span>
-                  <select
-                    data-testid="font-select"
-                    value={textLayer.fontFamily}
-                    onChange={(e) => {
-                      const fontFamily = e.target.value;
-                      const weights = SUPPORTED_FONT_WEIGHTS[fontFamily] ?? [400];
-                      const nextWeight = weights.includes(textLayer.fontWeight)
-                        ? textLayer.fontWeight
-                        : weights[0];
-                      updateText({ fontFamily, fontWeight: nextWeight });
-                    }}
-                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
-                  >
-                    {SUPPORTED_FONTS.map((f) => (
-                      <option key={f} value={f}>
-                        {f}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-zinc-400">Weight</span>
-                  <select
-                    value={textLayer.fontWeight}
-                    onChange={(e) => updateText({ fontWeight: parseInt(e.target.value, 10) })}
-                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
-                  >
-                    {(SUPPORTED_FONT_WEIGHTS[textLayer.fontFamily] ?? [400]).map((w) => (
-                      <option key={w} value={w}>
-                        {w}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Colour</span>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="color"
-                      value={textLayer.color}
-                      onChange={(e) => {
-                        setHexDraft(e.target.value);
-                        updateText({ color: e.target.value });
-                      }}
-                      className="h-8 w-10 rounded bg-zinc-950 border border-zinc-700"
-                    />
-                    <input
-                      type="text"
-                      aria-label="Custom HEX colour"
-                      value={hexDraft}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setHexDraft(val);
-                        if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val)) {
-                          updateText({ color: val });
-                        }
-                      }}
-                      className="w-full px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 font-mono text-zinc-100"
-                    />
-                  </div>
-                </div>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">
-                    Size ({Math.round(textLayer.fontSize * 100)}%)
-                  </span>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.45}
-                    step={0.01}
-                    value={textLayer.fontSize}
-                    onChange={(e) => updateText({ fontSize: parseFloat(e.target.value) })}
-                    className="accent-zinc-200 mt-2"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">X ({textLayer.position.x.toFixed(2)})</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={textLayer.position.x}
-                    onChange={(e) =>
-                      updateText({
-                        position: { ...textLayer.position, x: parseFloat(e.target.value) },
-                      })
-                    }
-                    className="accent-zinc-200 mt-2"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Y ({textLayer.position.y.toFixed(2)})</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={textLayer.position.y}
-                    onChange={(e) =>
-                      updateText({
-                        position: { ...textLayer.position, y: parseFloat(e.target.value) },
-                      })
-                    }
-                    className="accent-zinc-200 mt-2"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Scale ({textLayer.scale.toFixed(2)}×)</span>
-                  <input
-                    type="range"
-                    min={0.3}
-                    max={2.5}
-                    step={0.05}
-                    value={textLayer.scale}
-                    onChange={(e) => updateText({ scale: parseFloat(e.target.value) })}
-                    className="accent-zinc-200"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Rotation ({textLayer.rotation}°)</span>
-                  <input
-                    type="range"
-                    min={-45}
-                    max={45}
-                    step={1}
-                    value={textLayer.rotation}
-                    onChange={(e) => updateText({ rotation: parseInt(e.target.value, 10) })}
-                    className="accent-zinc-200"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Opacity ({Math.round(textLayer.opacity * 100)}%)</span>
-                  <input
-                    type="range"
-                    min={0.1}
-                    max={1}
-                    step={0.05}
-                    value={textLayer.opacity}
-                    onChange={(e) => updateText({ opacity: parseFloat(e.target.value) })}
-                    className="accent-zinc-200"
-                  />
-                </label>
-
-                <div className="flex items-end gap-1.5">
-                  {billboardConfig.layers.map((layer) => (
-                    <button
-                      key={layer.id}
-                      type="button"
-                      onClick={() =>
-                        applyBillboardConfig(
-                          setLayerVisibility(billboardConfig, layer.id, !layer.visible)
-                        )
-                      }
-                      className={`px-2 py-1 rounded border text-[11px] capitalize ${
-                        layer.visible
-                          ? 'border-zinc-600 bg-zinc-800 text-zinc-200'
-                          : 'border-zinc-800 bg-zinc-950 text-zinc-500'
-                      }`}
-                    >
-                      {layer.type}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Tracking ({textLayer.letterSpacing.toFixed(2)})</span>
-                  <input
-                    type="range"
-                    min={-0.1}
-                    max={0.4}
-                    step={0.01}
-                    value={textLayer.letterSpacing}
-                    onChange={(e) => updateText({ letterSpacing: parseFloat(e.target.value) })}
-                    className="accent-zinc-200"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Line H ({textLayer.lineHeight.toFixed(2)})</span>
-                  <input
-                    type="range"
-                    min={0.7}
-                    max={2.0}
-                    step={0.05}
-                    value={textLayer.lineHeight}
-                    onChange={(e) => updateText({ lineHeight: parseFloat(e.target.value) })}
-                    className="accent-zinc-200"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Align</span>
-                  <select
-                    value={textLayer.alignment}
-                    onChange={(e) => updateText({ alignment: e.target.value as TextAlignment })}
-                    className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
-                  >
-                    <option value="left">Left</option>
-                    <option value="center">Center</option>
-                    <option value="right">Right</option>
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Case</span>
-                  <select
-                    value={textLayer.textCase}
-                    onChange={(e) => updateText({ textCase: e.target.value as TextCase })}
-                    className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
-                  >
-                    <option value="none">As Typed</option>
-                    <option value="uppercase">UPPERCASE</option>
-                    <option value="lowercase">lowercase</option>
-                  </select>
-                </label>
-
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    onClick={() => updateText({ scale: 1, rotation: 0, position: { x: 0.5, y: 0.3 }, fontSize: 0.14 })}
-                    className="w-full px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
-                  >
-                    Fit to Frame
-                  </button>
-                </div>
-              </div>
-
+            <div className="lg:col-span-2 flex flex-col gap-2">
+              <Phase3Controls
+                billboardConfig={billboardConfig}
+                activeLayer={textLayer}
+                onUpdateLayer={updateText}
+                onSelectLayer={setActiveLayerId}
+                onAddTextLayer={() => {
+                  const id = `text-${Date.now()}`;
+                  const next = createTextLayer(billboardConfig, {
+                    id,
+                    content: "SUBTITLE",
+                    fontFamily: "Inter",
+                    fontWeight: 700,
+                    fontSize: 0.08,
+                    color: "#FFFFFF",
+                    position: { x: 0.5, y: 0.62 },
+                    zIndex: 1,
+                  });
+                  setActiveLayerId(id);
+                  applyBillboardConfig(next);
+                }}
+                onDuplicateLayer={() => {
+                  const id = `text-${Date.now()}`;
+                  const next = createTextLayer(billboardConfig, {
+                    ...textLayer,
+                    id,
+                    position: {
+                      x: Math.min(0.95, textLayer.position.x + 0.04),
+                      y: Math.min(0.95, textLayer.position.y + 0.06),
+                    },
+                  });
+                  setActiveLayerId(id);
+                  applyBillboardConfig(next);
+                }}
+                onDeleteLayer={(id) => {
+                  const next = removeTextLayer(billboardConfig, id);
+                  const fallback = next.layers.find((l) => l.type === "text");
+                  if (fallback) setActiveLayerId(fallback.id);
+                  applyBillboardConfig(next);
+                }}
+                onToggleVisibility={(id) => {
+                  const target = billboardConfig.layers.find((l) => l.id === id);
+                  if (target) {
+                    applyBillboardConfig(setLayerVisibility(billboardConfig, id, !target.visible));
+                  }
+                }}
+                onToggleFront={() => {
+                  const nextFront = !textInFront;
+                  setTextInFront(nextFront);
+                  applyBillboardConfig(setTextLayerOrder(billboardConfig, textLayer.id, nextFront));
+                }}
+                textInFront={textInFront}
+                onReset={() => {
+                  setTextInFront(false);
+                  setActiveLayerId(DEFAULT_TEXT_LAYER_ID);
+                  applyBillboardConfig(createDefaultBillboardConfig());
+                }}
+                onExtractColours={() => pipelineRef.current?.extractCurrentFrameColours() ?? null}
+              />
               {suggestions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-800">
+                <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/40">
                   <span className="text-[11px] text-zinc-500 mr-1">Placement:</span>
                   {suggestions.map((s) => (
                     <button

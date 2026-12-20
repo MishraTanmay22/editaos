@@ -1,3 +1,11 @@
+import type {
+  TextExtrusionConfig,
+  TextGradientConfig,
+  TextOutlineConfig,
+  TextShadowConfig,
+  TypographyRole,
+} from './phase3';
+
 export type InferenceBackend = 'GPU' | 'CPU' | 'UNINITIALIZED';
 export type RenderingBackend = 'WEBGL2' | 'CANVAS2D' | 'UNINITIALIZED';
 
@@ -156,6 +164,14 @@ export interface TextLayerConfig extends BaseLayerConfig {
   position: NormalizedPoint;
   scale: number;
   rotation: number;
+  // Phase 3 optional extensions (backward compatible with Phase 2 configs)
+  role?: TypographyRole;
+  locked?: boolean;
+  fillMode?: 'solid' | 'gradient';
+  gradient?: TextGradientConfig;
+  outline?: TextOutlineConfig;
+  shadow?: TextShadowConfig;
+  extrusion?: TextExtrusionConfig;
 }
 
 export type BillboardLayer = VideoLayerConfig | TextLayerConfig | ForegroundLayerConfig;

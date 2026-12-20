@@ -40,6 +40,51 @@ export const textLayerSchema = baseLayerSchema.extend({
   position: normalizedPointSchema,
   scale: z.number().finite().min(0.1).max(5.0),
   rotation: z.number().finite().min(-360).max(360),
+  // Phase 3 optional extensions (backward compatible)
+  role: z.enum(['primary-headline', 'secondary-headline', 'supporting', 'label', 'accent', 'caption']).optional(),
+  locked: z.boolean().optional(),
+  fillMode: z.enum(['solid', 'gradient']).optional(),
+  gradient: z
+    .object({
+      type: z.enum(['linear', 'radial']),
+      angleDeg: z.number().finite().min(0).max(360),
+      stops: z.array(
+        z.object({
+          color: hexColorSchema,
+          position: z.number().finite().min(0).max(1),
+          opacity: z.number().finite().min(0).max(1).optional(),
+        })
+      ).min(2),
+    })
+    .optional(),
+  outline: z
+    .object({
+      enabled: z.boolean(),
+      color: hexColorSchema,
+      widthRatio: z.number().finite().min(0).max(0.3),
+      opacity: z.number().finite().min(0).max(1),
+      outlineOnly: z.boolean(),
+    })
+    .optional(),
+  shadow: z
+    .object({
+      enabled: z.boolean(),
+      color: z.string().min(1).max(64),
+      blurRatio: z.number().finite().min(0).max(1),
+      offsetXRatio: z.number().finite().min(-1).max(1),
+      offsetYRatio: z.number().finite().min(-1).max(1),
+      opacity: z.number().finite().min(0).max(1),
+    })
+    .optional(),
+  extrusion: z
+    .object({
+      enabled: z.boolean(),
+      color: hexColorSchema,
+      depthSteps: z.number().int().min(1).max(16),
+      stepOffsetXRatio: z.number().finite().min(-0.1).max(0.1),
+      stepOffsetYRatio: z.number().finite().min(-0.1).max(0.1),
+    })
+    .optional(),
 });
 
 export const billboardLayerSchema = z.discriminatedUnion('type', [

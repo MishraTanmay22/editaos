@@ -11,11 +11,13 @@ interface CacheEntry {
   canvas: HTMLCanvasElement;
 }
 
-const MAX_CACHE_ENTRIES = 8;
+const MAX_CACHE_ENTRIES = 12;
 
 /**
- * Reusable typography renderer with bounded multi-layer canvas caching
- * and font-loading invalidation.
+ * Reusable typography renderer with:
+ * - Bounded multi-layer canvas cache
+ * - Local font-loading invalidation
+ * - Solid & gradient fills, outline (filled+outline / outline-only), shadow, and static extrusion
  */
 export class TextRenderer {
   private cache = new Map<string, CacheEntry>();
@@ -83,16 +85,70 @@ export class TextRenderer {
     ctx.scale(layer.scale, layer.scale);
 
     ctx.font = `${layer.fontWeight} ${fontSizePx}px "${layer.fontFamily}", sans-serif`;
-    ctx.fillStyle = layer.color;
     ctx.textAlign = layer.alignment;
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
 
     const totalHeight = (lines.length - 1) * lineHeightPx;
     const startY = -totalHeight * 0.5;
 
-    for (let i = 0; i < lines.length; i++) {
-      const lineY = startY + i * lineHeightPx;
-      this.drawLineWithLetterSpacing(ctx, lines[i], 0, lineY, letterSpacingPx, layer.alignment);
+    // 1. Optional static dimensional extrusion (drawn behind main fill/outline)
+    if (layer.extrusion?.enabled && layer.extrusion.depthSteps > 0) {
+      const steps = Math.min(12, Math.max(1, Math.round(layer.extrusion.depthSteps)));
+      const dx = layer.extrusion.stepOffsetXRatio * fontSizePx;
+      const dy = layer.extrusion.stepOffsetYRatio * fontSizePx;
+      ctx.fillStyle = layer.extrusion.color;
+      for (let s = steps; s >= 1; s--) {
+        for (let i = 0; i < lines.length; i++) {
+          this.drawLine(
+            ctx,
+            lines[i],
+            dx * s,
+            startY + i * lineHeightPx + dy * s,
+            letterSpacingPx,
+            layer.alignment,
+            'fill'
+          );
+        }
+      }
+    }
+
+    // 2. Optional drop shadow
+    if (layer.shadow?.enabled) {
+      ctx.shadowColor = layer.shadow.color;
+      ctx.shadowBlur = Math.max(0, layer.shadow.blurRatio * fontSizePx);
+      ctx.shadowOffsetX = layer.shadow.offsetXRatio * fontSizePx;
+      ctx.shadowOffsetY = layer.shadow.offsetYRatio * fontSizePx;
+    }
+
+    // 3. Build fill style (solid or gradient)
+    const fillStyle = this.resolveFillStyle(ctx, layer, lines, fontSizePx, lineHeightPx);
+    const outlineOnly = Boolean(layer.outline?.enabled && layer.outline.outlineOnly);
+
+    if (!outlineOnly) {
+      ctx.fillStyle = fillStyle;
+      for (let i = 0; i < lines.length; i++) {
+        this.drawLine(ctx, lines[i], 0, startY + i * lineHeightPx, letterSpacingPx, layer.alignment, 'fill');
+      }
+    }
+
+    // Clear shadow before outline so outline stays crisp
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+
+    // 4. Optional outline stroke
+    if (layer.outline?.enabled && layer.outline.widthRatio > 0) {
+      ctx.save();
+      ctx.globalAlpha *= Math.max(0, Math.min(1, layer.outline.opacity));
+      ctx.strokeStyle = layer.outline.color;
+      ctx.lineWidth = Math.max(1, layer.outline.widthRatio * fontSizePx);
+      for (let i = 0; i < lines.length; i++) {
+        this.drawLine(ctx, lines[i], 0, startY + i * lineHeightPx, letterSpacingPx, layer.alignment, 'stroke');
+      }
+      ctx.restore();
     }
 
     ctx.restore();
@@ -125,6 +181,11 @@ export class TextRenderer {
       scale: layer.scale,
       rotation: layer.rotation,
       visible: layer.visible,
+      fillMode: layer.fillMode ?? 'solid',
+      gradient: layer.gradient ?? null,
+      outline: layer.outline ?? null,
+      shadow: layer.shadow ?? null,
+      extrusion: layer.extrusion ?? null,
     });
 
     const existing = this.cache.get(layer.id);
@@ -168,16 +229,54 @@ export class TextRenderer {
     this.loadingFonts.clear();
   }
 
-  private drawLineWithLetterSpacing(
+  private resolveFillStyle(
+    ctx: CanvasRenderingContext2D,
+    layer: TextLayerConfig,
+    lines: string[],
+    fontSizePx: number,
+    lineHeightPx: number
+  ): string | CanvasGradient {
+    if (layer.fillMode !== 'gradient' || !layer.gradient || layer.gradient.stops.length < 2) {
+      return layer.color;
+    }
+
+    const maxLineW = Math.max(
+      fontSizePx,
+      ...lines.map((l) => ctx.measureText(l).width)
+    );
+    const totalH = Math.max(fontSizePx, lines.length * lineHeightPx);
+
+    if (layer.gradient.type === 'radial') {
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(maxLineW, totalH) * 0.6);
+      for (const stop of layer.gradient.stops) {
+        grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stop.color);
+      }
+      return grad;
+    }
+
+    const angleRad = ((layer.gradient.angleDeg - 90) * Math.PI) / 180;
+    const halfDiag = Math.max(maxLineW, totalH) * 0.5;
+    const dx = Math.cos(angleRad) * halfDiag;
+    const dy = Math.sin(angleRad) * halfDiag;
+    const grad = ctx.createLinearGradient(-dx, -dy, dx, dy);
+    for (const stop of layer.gradient.stops) {
+      grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stop.color);
+    }
+    return grad;
+  }
+
+  private drawLine(
     ctx: CanvasRenderingContext2D,
     text: string,
     x: number,
     y: number,
     letterSpacingPx: number,
-    alignment: TextLayerConfig['alignment']
+    alignment: TextLayerConfig['alignment'],
+    mode: 'fill' | 'stroke'
   ): void {
     if (Math.abs(letterSpacingPx) < 0.01) {
-      ctx.fillText(text, x, y);
+      if (mode === 'fill') ctx.fillText(text, x, y);
+      else ctx.strokeText(text, x, y);
       return;
     }
 
@@ -196,7 +295,8 @@ export class TextRenderer {
     const prevAlign = ctx.textAlign;
     ctx.textAlign = 'left';
     for (let i = 0; i < chars.length; i++) {
-      ctx.fillText(chars[i], cursorX, y);
+      if (mode === 'fill') ctx.fillText(chars[i], cursorX, y);
+      else ctx.strokeText(chars[i], cursorX, y);
       cursorX += widths[i] + letterSpacingPx;
     }
     ctx.textAlign = prevAlign;

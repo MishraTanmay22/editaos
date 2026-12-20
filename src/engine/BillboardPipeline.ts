@@ -9,6 +9,8 @@ import { MaskProcessor } from './segmentation/MaskProcessor';
 import { createDefaultBillboardConfig } from './billboard/BillboardConfig';
 import { inspectSubjectBounds } from './geometry/SubjectBounds';
 import { getPlacementSuggestions } from './geometry/PlacementEngine';
+import { extractBackgroundColours } from './colour/ColourExtractor';
+import type { ExtractedVideoColours } from '@/types/phase3';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -212,6 +214,27 @@ export class BillboardPipeline {
 
   public getBillboardConfig(): BillboardConfig {
     return this.billboardConfig;
+  }
+
+  public extractCurrentFrameColours(): ExtractedVideoColours | null {
+    if (!this.lastPair) return null;
+    const sampleW = 128;
+    const sampleH = 72;
+    const canvas = document.createElement('canvas');
+    canvas.width = sampleW;
+    canvas.height = sampleH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(this.lastPair.sourceBitmap, 0, 0, sampleW, sampleH);
+    const img = ctx.getImageData(0, 0, sampleW, sampleH);
+    return extractBackgroundColours(
+      img.data,
+      sampleW,
+      sampleH,
+      this.lastPair.maskData,
+      this.lastPair.maskWidth,
+      this.lastPair.maskHeight
+    );
   }
 
   public rerenderLastPair(): void {

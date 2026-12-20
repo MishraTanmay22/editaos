@@ -37,7 +37,7 @@ export function createDefaultBillboardConfig(): BillboardConfig {
         alignment: 'center',
         textCase: 'uppercase',
         position: { x: 0.5, y: 0.3 },
-        scale: 1,
+        scale: 1.05,
         rotation: 0,
         visible: true,
         zIndex: 1,

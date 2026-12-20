@@ -191,9 +191,9 @@ export const SUPPORTED_FONT_WEIGHTS: Record<string, readonly number[]> = {
 };
 
 export const DEFAULT_MASK_REFINEMENT: MaskRefinementConfig = {
-  confidenceThreshold: 0.5,
-  softness: 0.15,
-  featherRadius: 2,
-  temporalSmoothing: 0.4,
-  morphologyRadius: 0,
+  confidenceThreshold: 0.56,
+  softness: 0.1,
+  featherRadius: 1,
+  temporalSmoothing: 0.25,
+  morphologyRadius: 1,
 };

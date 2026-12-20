@@ -46,6 +46,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       segmenter = new MediaPipeSegmenter({
         wasmBasePath: msg.wasmBasePath ?? '/mediapipe/wasm',
         modelAssetPath: msg.modelAssetPath ?? '/models/selfie_segmenter.tflite',
+        preferredDelegate: 'CPU',
       });
       const backend = await segmenter.init();
       const response: WorkerResponse = {

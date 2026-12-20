@@ -351,7 +351,6 @@ export default function BillboardWorkspace() {
                   ref={videoRef}
                   src={videoMeta.objectUrl}
                   playsInline
-                  muted
                   onLoadedData={() => {
                     void pipelineRef.current?.processCurrentFrame();
                   }}

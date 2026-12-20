@@ -1,19 +1,27 @@
 import { test, expect } from '@playwright/test';
 
-test.describe('Billboard Phase 1 Workspace', () => {
-  test('renders 3 preview panels, controls, and initializes MediaPipe worker', async ({ page }) => {
+test.describe('Billboard Phase 2 Workspace', () => {
+  test('renders Phase 2 previews, typography controls, and initializes worker', async ({ page }) => {
     await page.goto('/');
 
-    await expect(page.getByText('Billboard — Phase 1')).toBeVisible();
+    await expect(page.getByText('Billboard — Phase 2')).toBeVisible();
     await expect(page.getByText('1. Original Video')).toBeVisible();
-    await expect(page.getByText('2. Person Mask')).toBeVisible();
-    await expect(page.getByText('3. Isolated Foreground')).toBeVisible();
+    await expect(page.getByText('2. Billboard Composite')).toBeVisible();
+    await expect(page.getByText('Billboard Typography')).toBeVisible();
 
-    await expect(page.getByText('Confidence Threshold')).toBeVisible();
-    await expect(page.getByText('Edge Feathering')).toBeVisible();
-    await expect(page.getByText('Temporal Smoothing')).toBeVisible();
+    const workerBadge = page.getByTestId('worker-state-badge');
+    await expect(workerBadge).toContainText(/Worker: (ready|initializing|recovering|failed)/);
 
     const backendBadge = page.getByTestId('backend-badge');
-    await expect(backendBadge).toContainText(/Backend: (GPU|CPU)/, { timeout: 15000 });
+    await expect(backendBadge).toContainText(/Seg: (GPU|CPU)/, { timeout: 15000 });
+
+    // Toggle debug views on and off
+    await page.getByRole('button', { name: 'Show Mask / FG Debug' }).click();
+    await expect(page.getByText('Debug: Person Mask')).toBeVisible();
+    await expect(page.getByText('Debug: Isolated Foreground')).toBeVisible();
+
+    // Toggle text-in-front debug button
+    await page.getByRole('button', { name: 'Bring In Front (Debug)' }).click();
+    await expect(page.getByText('Debug: Text in Front')).toBeVisible();
   });
 });

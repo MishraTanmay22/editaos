@@ -27,13 +27,14 @@ export class BillboardCompositor {
   private maskProcessor = new MaskProcessor();
   private baseCanvas: HTMLCanvasElement | null = null;
   private fgCanvas: HTMLCanvasElement | null = null;
+  private glCanvas: HTMLCanvasElement | null = null;
   private gl: WebGL2RenderingContext | null = null;
   private glProgram: WebGLProgram | null = null;
   private videoTex: WebGLTexture | null = null;
   private baseTex: WebGLTexture | null = null;
   private maskTex: WebGLTexture | null = null;
   private backend: RenderingBackend = 'CANVAS2D';
-  private initializedGlCanvas: HTMLCanvasElement | null = null;
+  private glInitialized = false;
 
   public getBackend(): RenderingBackend {
     return this.backend;
@@ -88,12 +89,13 @@ export class BillboardCompositor {
       baseCtx.restore();
     }
 
-    // 2. Draw text layers positioned BEHIND foreground
+    // 2. Draw text layers positioned BEHIND foreground (using cached typography canvas)
     const behindTexts = sortedLayers.filter(
       (l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible
     );
     for (const textLayer of behindTexts) {
-      this.textRenderer.renderToContext(baseCtx, textLayer, width, height);
+      const cached = this.textRenderer.getCachedLayerCanvas(textLayer, width, height);
+      baseCtx.drawImage(cached, 0, 0);
     }
 
     // 3. Composite foreground person above base (video + behind texts)
@@ -154,15 +156,18 @@ export class BillboardCompositor {
     this.maskTex = null;
     this.baseCanvas = null;
     this.fgCanvas = null;
-    this.initializedGlCanvas = null;
+    this.glCanvas = null;
+    this.glInitialized = false;
   }
 
-  private ensureCanvas(kind: 'base' | 'fg', width: number, height: number): HTMLCanvasElement {
-    let canvas = kind === 'base' ? this.baseCanvas : this.fgCanvas;
+  private ensureCanvas(kind: 'base' | 'fg' | 'gl', width: number, height: number): HTMLCanvasElement {
+    let canvas =
+      kind === 'base' ? this.baseCanvas : kind === 'fg' ? this.fgCanvas : this.glCanvas;
     if (!canvas) {
       canvas = document.createElement('canvas');
       if (kind === 'base') this.baseCanvas = canvas;
-      else this.fgCanvas = canvas;
+      else if (kind === 'fg') this.fgCanvas = canvas;
+      else this.glCanvas = canvas;
     }
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
@@ -215,9 +220,10 @@ export class BillboardCompositor {
       }
     }
 
-    // Debug: draw any text layers placed IN FRONT of foreground
+    // Debug: draw any text layers placed IN FRONT of foreground (cached)
     for (const textLayer of frontTexts) {
-      this.textRenderer.renderToContext(ctx, textLayer, width, height);
+      const cached = this.textRenderer.getCachedLayerCanvas(textLayer, width, height);
+      ctx.drawImage(cached, 0, 0);
     }
   }
 
@@ -230,8 +236,9 @@ export class BillboardCompositor {
     maskHeight: number,
     fgOpacity: number
   ): boolean {
-    if (this.initializedGlCanvas !== targetCanvas) {
-      this.initWebGL2(targetCanvas);
+    const glCanvas = this.ensureCanvas('gl', targetCanvas.width, targetCanvas.height);
+    if (!this.glInitialized) {
+      this.initWebGL2(glCanvas);
     }
 
     const gl = this.gl;
@@ -240,8 +247,13 @@ export class BillboardCompositor {
       return false;
     }
 
+    const targetCtx = targetCanvas.getContext('2d');
+    if (!targetCtx) {
+      return false;
+    }
+
     this.backend = 'WEBGL2';
-    gl.viewport(0, 0, targetCanvas.width, targetCanvas.height);
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.useProgram(program);
 
     // Upload video texture
@@ -280,11 +292,15 @@ export class BillboardCompositor {
     gl.uniform1f(gl.getUniformLocation(program, 'u_foregroundOpacity'), fgOpacity);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // Present WebGL2 output onto targetCanvas (which stays strictly 2D)
+    targetCtx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+    targetCtx.drawImage(glCanvas, 0, 0);
     return true;
   }
 
   private initWebGL2(canvas: HTMLCanvasElement): void {
-    this.initializedGlCanvas = canvas;
+    this.glInitialized = true;
     try {
       const gl = canvas.getContext('webgl2', { premultipliedAlpha: false, alpha: true });
       if (!gl) {

@@ -17,6 +17,8 @@ export class MediaPipeSegmenter implements SegmentationEngine {
   private foregroundIndex = 0;
   private lastTimestampMs = -1;
   private options: Required<MediaPipeSegmenterOptions>;
+  private scratchCanvas: OffscreenCanvas | null = null;
+  private scratchCtx: OffscreenCanvasRenderingContext2D | null = null;
 
   constructor(options: MediaPipeSegmenterOptions = {}) {
     this.options = {
@@ -33,8 +35,9 @@ export class MediaPipeSegmenter implements SegmentationEngine {
 
     const vision = await FilesetResolver.forVisionTasks(this.options.wasmBasePath);
 
+    const isWorker = typeof document === 'undefined';
     const delegatesToTry: Array<'GPU' | 'CPU'> =
-      this.options.preferredDelegate === 'GPU' ? ['GPU', 'CPU'] : ['CPU'];
+      this.options.preferredDelegate === 'GPU' && !isWorker ? ['GPU', 'CPU'] : ['CPU'];
 
     let lastError: unknown = null;
 
@@ -81,8 +84,9 @@ export class MediaPipeSegmenter implements SegmentationEngine {
       timestampMs > this.lastTimestampMs ? timestampMs : this.lastTimestampMs + 1;
     this.lastTimestampMs = safeTimestamp;
 
+    const input = this.toSegmenterInput(frame);
     const start = performance.now();
-    const result = this.segmenter.segmentForVideo(frame, safeTimestamp);
+    const result = this.segmenter.segmentForVideo(input, safeTimestamp);
     const inferenceLatencyMs = performance.now() - start;
 
     try {
@@ -126,9 +130,33 @@ export class MediaPipeSegmenter implements SegmentationEngine {
       this.segmenter.close();
       this.segmenter = null;
     }
+    this.scratchCanvas = null;
+    this.scratchCtx = null;
     this.backend = 'UNINITIALIZED';
     this.labels = [];
     this.lastTimestampMs = -1;
+  }
+
+  private toSegmenterInput(
+    frame: ImageBitmap | HTMLVideoElement
+  ): ImageBitmap | HTMLVideoElement | OffscreenCanvas | ImageData {
+    if (
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof ImageBitmap !== 'undefined' &&
+      frame instanceof ImageBitmap
+    ) {
+      const w = frame.width;
+      const h = frame.height;
+      if (!this.scratchCanvas || this.scratchCanvas.width !== w || this.scratchCanvas.height !== h) {
+        this.scratchCanvas = new OffscreenCanvas(w, h);
+        this.scratchCtx = this.scratchCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      if (this.scratchCtx) {
+        this.scratchCtx.drawImage(frame, 0, 0, w, h);
+        return this.scratchCtx.getImageData(0, 0, w, h);
+      }
+    }
+    return frame;
   }
 
   private resolveForegroundClassIndex(labels: string[]): number {

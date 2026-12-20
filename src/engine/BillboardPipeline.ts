@@ -399,6 +399,10 @@ export class BillboardPipeline {
     }
 
     if (msg.type === 'error') {
+      if (this.workerState === 'initializing' || this.workerState === 'recovering') {
+        this.handleFatalWorkerFailure(msg.message);
+        return;
+      }
       if (msg.frameId !== undefined) {
         const bmp = this.inFlightBitmaps.get(msg.frameId);
         if (bmp) {

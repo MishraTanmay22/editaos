@@ -1,6 +1,15 @@
 import type { TextLayerConfig } from '@/types/billboard';
 import { hexToRgb } from '@/engine/colour/ColourUtils';
 import { evaluateAnimationState } from '@/engine/animation/AnimationEngine';
+import { applyEasing } from '@/engine/animation/Easing';
+
+function segmentGraphemes(text: string): string[] {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    return [...seg.segment(text)].map((s) => s.segment);
+  }
+  return Array.from(text);
+}
 
 function applyColorOpacity(color: string, opacity: number): string {
   const alpha = Math.max(0, Math.min(1, opacity));
@@ -93,10 +102,17 @@ export class TextRenderer {
       return;
     }
 
+    const useStaggered =
+      Boolean(layer.animation?.enabled) &&
+      layer.animation!.scope !== 'block' &&
+      layer.animation!.staggerSec > 0 &&
+      layer.animation!.presetId !== 'typewriter';
+
     let formatted = formatTextContent(layer.content, layer.textCase);
-    if (anim.visibleRatio < 0.999) {
-      const charCount = Math.ceil(formatted.length * anim.visibleRatio);
-      formatted = formatted.slice(0, charCount);
+    if (!useStaggered && anim.visibleRatio < 0.999) {
+      const units = segmentGraphemes(formatted);
+      const count = Math.ceil(units.length * anim.visibleRatio);
+      formatted = units.slice(0, count).join('');
       if (!formatted) return;
     }
     const lines = formatted.split('\n');
@@ -192,8 +208,71 @@ export class TextRenderer {
 
     if (!outlineOnly) {
       ctx.fillStyle = fillStyle;
-      for (let i = 0; i < lines.length; i++) {
-        this.drawLine(ctx, lines[i], 0, startY + i * lineHeightPx, letterSpacingPx, layer.alignment, 'fill');
+      if (useStaggered && layer.animation) {
+        const animCfg = layer.animation;
+        const elapsed = Math.max(0, currentTimeSec - (animCfg.startTimeSec + animCfg.delaySec));
+        const unitDur = Math.max(0.12, animCfg.durationSec * 0.55);
+        let globalIdx = 0;
+
+        for (let li = 0; li < lines.length; li++) {
+          const lineY = startY + li * lineHeightPx;
+          if (animCfg.scope === 'line') {
+            const rawT = Math.max(0, Math.min(1, (elapsed - li * animCfg.staggerSec) / unitDur));
+            const ep = applyEasing(rawT, animCfg.easing, animCfg.cubicBezier);
+            ctx.save();
+            ctx.globalAlpha = effectiveOpacity * Math.max(0, Math.min(1, rawT * 1.6));
+            ctx.translate(0, lineY + (1 - ep) * fontSizePx * 0.5);
+            this.drawLine(ctx, lines[li], 0, 0, letterSpacingPx, layer.alignment, 'fill');
+            ctx.restore();
+            continue;
+          }
+
+          const tokens =
+            animCfg.scope === 'word'
+              ? lines[li].split(/(\s+)/)
+              : segmentGraphemes(lines[li]);
+
+          const widths = tokens.map((tok) => ctx.measureText(tok).width);
+          const totalW =
+            widths.reduce((a, b) => a + b, 0) +
+            letterSpacingPx * Math.max(0, tokens.length - 1);
+          let cursorX =
+            layer.alignment === 'center'
+              ? -totalW * 0.5
+              : layer.alignment === 'right'
+                ? -totalW
+                : 0;
+
+          const prevAlign: CanvasTextAlign = ctx.textAlign;
+          ctx.textAlign = 'left';
+          for (let ti = 0; ti < tokens.length; ti++) {
+            const tok = tokens[ti];
+            const tw = widths[ti];
+            if (tok.trim().length > 0) {
+              const rawT = Math.max(
+                0,
+                Math.min(1, (elapsed - globalIdx * animCfg.staggerSec) / unitDur)
+              );
+              const ep = applyEasing(rawT, animCfg.easing, animCfg.cubicBezier);
+              globalIdx++;
+              if (rawT > 0.001) {
+                ctx.save();
+                ctx.globalAlpha = effectiveOpacity * Math.max(0, Math.min(1, rawT * 1.8));
+                const s = 0.65 + 0.35 * ep;
+                ctx.translate(cursorX + tw * 0.5, lineY + (1 - ep) * fontSizePx * 0.45);
+                ctx.scale(s, s);
+                ctx.fillText(tok, -tw * 0.5, 0);
+                ctx.restore();
+              }
+            }
+            cursorX += tw + letterSpacingPx;
+          }
+          ctx.textAlign = prevAlign;
+        }
+      } else {
+        for (let i = 0; i < lines.length; i++) {
+          this.drawLine(ctx, lines[i], 0, startY + i * lineHeightPx, letterSpacingPx, layer.alignment, 'fill');
+        }
       }
     }
 

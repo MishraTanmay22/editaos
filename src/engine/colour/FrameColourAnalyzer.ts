@@ -59,9 +59,18 @@ export async function analyzeVideoRepresentativeColours(
     for (const frac of sampleFractions) {
       const targetTime = Math.max(0, Math.min(duration - 0.05, duration * frac));
       probe.currentTime = targetTime;
-      await new Promise<void>((resolve) => {
-        probe.addEventListener('seeked', () => resolve(), { once: true });
+      const seekOk = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 3000);
+        probe.addEventListener(
+          'seeked',
+          () => {
+            clearTimeout(timer);
+            resolve(true);
+          },
+          { once: true }
+        );
       });
+      if (!seekOk) continue;
       ctx.drawImage(probe, 0, 0, sampleW, sampleH);
       const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
       if (!isFlatOrBlackFrame(data)) {

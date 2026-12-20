@@ -152,22 +152,39 @@ export class BillboardCompositor {
       (l): l is TextLayerConfig => l.type === 'text' && l.zIndex > fgZ && l.visible
     );
 
-    const usedWebGL =
-      frontTexts.length === 0 &&
-      frontGraphics.length === 0 &&
-      this.tryRenderWebGL2(
-        input.targetCanvas,
-        input.sourceFrame,
-        input.sourceWidth,
-        input.sourceHeight,
-        baseCanvas,
-        shouldCompositeFg ? input.maskData : null,
-        input.maskWidth,
-        input.maskHeight,
-        fgLayer?.opacity ?? 1
-      );
+    const usedWebGL = this.tryRenderWebGL2(
+      input.targetCanvas,
+      input.sourceFrame,
+      input.sourceWidth,
+      input.sourceHeight,
+      baseCanvas,
+      shouldCompositeFg ? input.maskData : null,
+      input.maskWidth,
+      input.maskHeight,
+      fgLayer?.opacity ?? 1
+    );
 
-    if (!usedWebGL) {
+    if (usedWebGL) {
+      // Composite any front-of-subject graphics and text over the accelerated WebGL2 frame
+      if (frontGraphics.length > 0 || frontTexts.length > 0) {
+        const ctx = input.targetCanvas.getContext('2d');
+        if (ctx) {
+          for (const g of frontGraphics) {
+            renderMotionGraphic(ctx, g, width, height, ts);
+          }
+          for (const textLayer of frontTexts) {
+            const cached = this.textRenderer.getCachedLayerCanvas(
+              textLayer,
+              width,
+              height,
+              input.onFontLoaded,
+              ts
+            );
+            ctx.drawImage(cached, 0, 0);
+          }
+        }
+      }
+    } else {
       this.backend = 'CANVAS2D';
       this.renderCanvas2D(
         input.targetCanvas,

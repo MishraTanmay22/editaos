@@ -651,62 +651,93 @@ export default function Phase3Controls({
               No motion graphics added. Click any primitive above to composite it behind or in front of the speaker.
             </div>
           ) : (
-            <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto">
-              {graphicLayers.map((g) => (
-                <div
-                  key={g.id}
-                  className="px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950 flex flex-wrap items-center gap-2"
-                >
-                  <span className="capitalize font-medium text-zinc-200 flex-1">{g.type}</span>
-                  <input
-                    type="color"
-                    value={g.color}
-                    onChange={(e) =>
-                      onChangeGraphicLayers(
-                        graphicLayers.map((item) =>
-                          item.id === g.id ? { ...item, color: e.target.value } : item
-                        )
-                      )
-                    }
-                    className="w-6 h-5 rounded bg-zinc-900 border border-zinc-700"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeGraphicLayers(
-                        graphicLayers.map((item) =>
-                          item.id === g.id ? { ...item, zIndex: item.zIndex > 2 ? 1 : 3 } : item
-                        )
-                      )
-                    }
-                    className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+            <div className="flex flex-col gap-2 max-h-48 overflow-y-auto">
+              {graphicLayers.map((g) => {
+                const patchGraphic = (patch: Partial<MotionGraphicLayer>) =>
+                  onChangeGraphicLayers(
+                    graphicLayers.map((item) =>
+                      item.id === g.id ? { ...item, ...patch } : item
+                    )
+                  );
+                return (
+                  <div
+                    key={g.id}
+                    className="p-2 rounded border border-zinc-800 bg-zinc-950 flex flex-col gap-1.5"
                   >
-                    {g.zIndex > 2 ? 'Front' : 'Behind'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeGraphicLayers(
-                        graphicLayers.map((item) =>
-                          item.id === g.id ? { ...item, visible: !item.visible } : item
-                        )
-                      )
-                    }
-                    className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
-                  >
-                    {g.visible ? 'Hide' : 'Show'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeGraphicLayers(graphicLayers.filter((item) => item.id !== g.id))
-                    }
-                    className="px-1.5 py-0.5 rounded bg-red-950/60 border border-red-800 text-red-300 text-[10px]"
-                  >
-                    Del
-                  </button>
-                </div>
-              ))}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="capitalize font-medium text-zinc-200 flex-1">{g.type}</span>
+                      <input
+                        type="color"
+                        value={g.color}
+                        onChange={(e) => patchGraphic({ color: e.target.value })}
+                        className="w-6 h-5 rounded bg-zinc-900 border border-zinc-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => patchGraphic({ zIndex: g.zIndex > 2 ? 1 : 3 })}
+                        className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                      >
+                        {g.zIndex > 2 ? 'Front' : 'Behind'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeGraphicLayers([
+                            ...graphicLayers,
+                            {
+                              ...g,
+                              id: `gfx-${g.type}-${Date.now()}`,
+                              x: Math.min(0.95, g.x + 0.05),
+                              y: Math.min(0.95, g.y + 0.05),
+                            },
+                          ])
+                        }
+                        className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                      >
+                        Dup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => patchGraphic({ visible: !g.visible })}
+                        className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                      >
+                        {g.visible ? 'Hide' : 'Show'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeGraphicLayers(graphicLayers.filter((item) => item.id !== g.id))
+                        }
+                        className="px-1.5 py-0.5 rounded bg-red-950/60 border border-red-800 text-red-300 text-[10px]"
+                      >
+                        Del
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5 text-[10px] text-zinc-400">
+                      <label className="flex flex-col">
+                        X {g.x.toFixed(2)}
+                        <input type="range" min={0} max={1} step={0.01} value={g.x} onChange={(e) => patchGraphic({ x: parseFloat(e.target.value) })} className="accent-zinc-300" />
+                      </label>
+                      <label className="flex flex-col">
+                        Y {g.y.toFixed(2)}
+                        <input type="range" min={0} max={1} step={0.01} value={g.y} onChange={(e) => patchGraphic({ y: parseFloat(e.target.value) })} className="accent-zinc-300" />
+                      </label>
+                      <label className="flex flex-col">
+                        W {g.width.toFixed(2)}
+                        <input type="range" min={0.05} max={1} step={0.01} value={g.width} onChange={(e) => patchGraphic({ width: parseFloat(e.target.value) })} className="accent-zinc-300" />
+                      </label>
+                      <label className="flex flex-col">
+                        H {g.height.toFixed(2)}
+                        <input type="range" min={0.02} max={1} step={0.01} value={g.height} onChange={(e) => patchGraphic({ height: parseFloat(e.target.value) })} className="accent-zinc-300" />
+                      </label>
+                      <label className="flex flex-col">
+                        Op {Math.round(g.opacity * 100)}%
+                        <input type="range" min={0.05} max={1} step={0.05} value={g.opacity} onChange={(e) => patchGraphic({ opacity: parseFloat(e.target.value) })} className="accent-zinc-300" />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

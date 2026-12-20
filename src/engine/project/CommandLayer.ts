@@ -7,6 +7,11 @@ import { ANIMATION_PRESETS, createDefaultAnimationConfig } from '@/engine/animat
 import type { AnimationPresetId } from '@/types/phase4';
 import { reelicProjectSchema, type ReelicProject } from './ProjectSchema';
 
+const presetIdValues = ANIMATION_PRESETS.map((p) => p.id) as [
+  AnimationPresetId,
+  ...AnimationPresetId[],
+];
+
 export const projectCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('inspect_project') }),
   z.object({
@@ -20,10 +25,11 @@ export const projectCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('apply_animation'),
     layerId: z.string().min(1),
-    presetId: z.string().min(1),
+    presetId: z.enum(presetIdValues),
     enabled: z.boolean().default(true),
     durationSec: z.number().finite().min(0.05).max(30).optional(),
     startTimeSec: z.number().finite().min(0).optional(),
+    endTimeSec: z.number().finite().min(0).optional(),
   }),
   z.object({
     type: z.literal('set_layer_visibility'),
@@ -45,7 +51,10 @@ export interface CommandExecutionResult {
 
 /**
  * Provider-independent, Zod-validated typed command executor for future MCP clients.
- * Strictly bounded to the in-memory project state (zero shell or arbitrary filesystem access).
+ * - Rejects unknown animation preset IDs
+ * - Rejects nonexistent layer IDs (never silently succeeds as a no-op)
+ * - Enforces layer.locked protection
+ * - Zero shell or arbitrary filesystem access
  */
 export function executeProjectCommand(
   project: ReelicProject,
@@ -80,6 +89,23 @@ export function executeProjectCommand(
       };
 
     case 'set_typography': {
+      const target = project.billboard.layers.find((l) => l.id === cmd.layerId);
+      if (!target || target.type !== 'text') {
+        return {
+          ok: false,
+          command: cmd.type,
+          project,
+          error: `Text layer "${cmd.layerId}" not found.`,
+        };
+      }
+      if (target.locked) {
+        return {
+          ok: false,
+          command: cmd.type,
+          project,
+          error: `Text layer "${cmd.layerId}" is locked.`,
+        };
+      }
       const updatedBillboard = updateTextLayer(project.billboard, cmd.layerId, {
         ...(cmd.content !== undefined ? { content: cmd.content } : {}),
         ...(cmd.fontFamily !== undefined ? { fontFamily: cmd.fontFamily } : {}),
@@ -95,12 +121,27 @@ export function executeProjectCommand(
     }
 
     case 'apply_animation': {
-      const anim = createDefaultAnimationConfig(
-        cmd.presetId as AnimationPresetId,
-        cmd.startTimeSec ?? 0
-      );
+      const target = project.billboard.layers.find((l) => l.id === cmd.layerId);
+      if (!target || target.type !== 'text') {
+        return {
+          ok: false,
+          command: cmd.type,
+          project,
+          error: `Text layer "${cmd.layerId}" not found.`,
+        };
+      }
+      if (target.locked) {
+        return {
+          ok: false,
+          command: cmd.type,
+          project,
+          error: `Text layer "${cmd.layerId}" is locked.`,
+        };
+      }
+      const anim = createDefaultAnimationConfig(cmd.presetId, cmd.startTimeSec ?? 0);
       anim.enabled = cmd.enabled;
       if (cmd.durationSec !== undefined) anim.durationSec = cmd.durationSec;
+      if (cmd.endTimeSec !== undefined) anim.endTimeSec = cmd.endTimeSec;
 
       const next: ReelicProject = {
         ...project,
@@ -116,6 +157,15 @@ export function executeProjectCommand(
     }
 
     case 'set_layer_visibility': {
+      const exists = project.billboard.layers.some((l) => l.id === cmd.layerId);
+      if (!exists) {
+        return {
+          ok: false,
+          command: cmd.type,
+          project,
+          error: `Layer "${cmd.layerId}" not found.`,
+        };
+      }
       const next: ReelicProject = {
         ...project,
         revision: project.revision + 1,
@@ -140,6 +190,7 @@ export function executeProjectCommand(
           hasVisibleVideo,
           hasVisibleForeground: hasVisibleFg,
           textLayerCount: textLayers.length,
+          graphicLayerCount: project.graphicLayers.length,
           issues: [
             ...(hasVisibleVideo ? [] : ['Source video layer is hidden']),
             ...(hasVisibleFg ? [] : ['Foreground person layer is hidden']),

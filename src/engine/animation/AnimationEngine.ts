@@ -35,10 +35,17 @@ export function evaluateAnimationState(
   }
 
   const start = config.startTimeSec + config.delaySec;
-  const dur = Math.max(0.05, config.durationSec);
-  const exitDur = Math.max(0, config.exitDurationSec);
+  let dur = Math.max(0.05, config.durationSec);
+  let exitDur = Math.max(0, config.exitDurationSec);
   const end = config.endTimeSec;
   const intensity = Math.max(0.1, Math.min(2.5, config.intensity));
+
+  // Prevent overlapping entry and exit durations when explicit endTimeSec is short
+  if (end !== undefined && end > start && dur + exitDur > end - start) {
+    const ratio = (end - start) / (dur + exitDur);
+    dur = Math.max(0.01, dur * ratio);
+    exitDur = Math.max(0, exitDur * ratio);
+  }
 
   let phase: AnimationTransformState['phase'] = 'hold';
   let rawT = 1;
@@ -46,18 +53,31 @@ export function evaluateAnimationState(
   if (currentTimeSec < start) {
     phase = 'before';
     rawT = 0;
-  } else if (currentTimeSec < start + dur) {
-    phase = 'enter';
-    rawT = (currentTimeSec - start) / dur;
   } else if (end !== undefined && currentTimeSec >= end) {
     phase = 'after';
     rawT = 0;
+  } else if (currentTimeSec < start + dur) {
+    phase = 'enter';
+    rawT = (currentTimeSec - start) / dur;
   } else if (end !== undefined && exitDur > 0 && currentTimeSec >= end - exitDur) {
     phase = 'exit';
     rawT = Math.max(0, Math.min(1, (end - currentTimeSec) / exitDur));
   } else {
     phase = 'hold';
     rawT = 1;
+  }
+
+  // Strictly hide all animated layers (including continuous presets) outside [start, end]
+  if (phase === 'before' || phase === 'after') {
+    return {
+      ...IDENTITY_TRANSFORM,
+      phase,
+      progress: 0,
+      opacity: 0,
+      visibleRatio: 0,
+      clipProgress: 0,
+      outlineProgress: 0,
+    };
   }
 
   const p = applyEasing(rawT, config.easing, config.cubicBezier);

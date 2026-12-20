@@ -28,6 +28,8 @@ import type {
   AnimationPresetId,
   AnimationScope,
   EasingType,
+  MotionGraphicLayer,
+  MotionGraphicType,
 } from '@/types/phase4';
 import type {
   ColourHarmony,
@@ -37,7 +39,22 @@ import type {
   StylePresetCategory,
 } from '@/types/phase3';
 
-type EditorTab = 'typography' | 'animation' | 'colours' | 'styles' | 'layers';
+type EditorTab = 'typography' | 'animation' | 'graphics' | 'colours' | 'styles' | 'layers';
+
+const GRAPHIC_TYPES: readonly MotionGraphicType[] = [
+  'line',
+  'arrow',
+  'underline',
+  'highlight-box',
+  'info-card',
+  'glass-panel',
+  'counter',
+  'progress-bar',
+  'bar-chart',
+  'particles',
+  'gradient-bg',
+  'grain',
+];
 
 const LOCK_LABELS: Array<{ key: PropertyLockKey; label: string }> = [
   { key: 'fontFamily', label: 'Font' },
@@ -66,6 +83,9 @@ interface Phase3ControlsProps {
   subjectBounds: SubjectBounds | null;
   videoWidth: number;
   videoHeight: number;
+  videoDurationSec: number;
+  graphicLayers: MotionGraphicLayer[];
+  onChangeGraphicLayers: (layers: MotionGraphicLayer[]) => void;
 }
 
 export default function Phase3Controls({
@@ -85,6 +105,9 @@ export default function Phase3Controls({
   subjectBounds,
   videoWidth,
   videoHeight,
+  videoDurationSec,
+  graphicLayers,
+  onChangeGraphicLayers,
 }: Phase3ControlsProps) {
   const [tab, setTab] = useState<EditorTab>('typography');
   const [fontSearch, setFontSearch] = useState('');
@@ -194,8 +217,8 @@ export default function Phase3Controls({
     <div className="lg:col-span-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col gap-3">
       {/* Header + Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
-        <div className="flex items-center gap-1.5 text-xs">
-          {(['typography', 'animation', 'colours', 'styles', 'layers'] as EditorTab[]).map((t) => (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(['typography', 'animation', 'graphics', 'colours', 'styles', 'layers'] as EditorTab[]).map((t) => (
             <button
               key={t}
               type="button"
@@ -571,7 +594,7 @@ export default function Phase3Controls({
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Start ({anim.startTimeSec.toFixed(1)}s)</span>
-                <input type="range" min={0} max={30} step={0.1} value={anim.startTimeSec} onChange={(e) => updateAnim({ startTimeSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+                <input type="range" min={0} max={Math.max(5, Math.round(videoDurationSec || 30))} step={0.1} value={Math.min(anim.startTimeSec, Math.max(5, videoDurationSec || 30))} onChange={(e) => updateAnim({ startTimeSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Delay ({anim.delaySec.toFixed(2)}s)</span>
@@ -585,6 +608,109 @@ export default function Phase3Controls({
           </div>
         );
       })()}
+
+      {/* GRAPHICS TAB (All 12 Motion Graphic Primitives integrated into live compositor) */}
+      {tab === 'graphics' && (
+        <div className="flex flex-col gap-2.5 text-xs">
+          <div className="flex flex-wrap gap-1">
+            {GRAPHIC_TYPES.map((gType) => (
+              <button
+                key={gType}
+                type="button"
+                data-testid={`add-graphic-${gType}`}
+                onClick={() => {
+                  const newG: MotionGraphicLayer = {
+                    id: `gfx-${gType}-${Date.now()}`,
+                    type: gType,
+                    visible: true,
+                    opacity: gType === 'grain' ? 0.65 : 0.9,
+                    zIndex: 1,
+                    x: 0.5,
+                    y: gType === 'underline' ? 0.42 : gType === 'progress-bar' ? 0.85 : 0.5,
+                    width: gType === 'gradient-bg' || gType === 'grain' || gType === 'particles' ? 1 : 0.42,
+                    height: gType === 'gradient-bg' || gType === 'grain' || gType === 'particles' ? 1 : gType === 'line' || gType === 'underline' || gType === 'progress-bar' ? 0.04 : 0.16,
+                    color: gType === 'gradient-bg' ? '#1E3A8A' : '#D4F94B',
+                    secondaryColor: '#09090B',
+                    label: gType === 'info-card' || gType === 'glass-panel' ? 'REELIC' : gType === 'counter' ? '%' : undefined,
+                    value: 100,
+                    maxValue: 100,
+                    startTimeSec: 0,
+                    durationSec: 1.0,
+                  };
+                  onChangeGraphicLayers([...graphicLayers, newG]);
+                }}
+                className="px-2 py-1 rounded border border-zinc-800 bg-zinc-950 hover:border-zinc-600 text-[11px] capitalize text-zinc-300"
+              >
+                + {gType}
+              </button>
+            ))}
+          </div>
+
+          {graphicLayers.length === 0 ? (
+            <div className="text-[11px] text-zinc-500">
+              No motion graphics added. Click any primitive above to composite it behind or in front of the speaker.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto">
+              {graphicLayers.map((g) => (
+                <div
+                  key={g.id}
+                  className="px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950 flex flex-wrap items-center gap-2"
+                >
+                  <span className="capitalize font-medium text-zinc-200 flex-1">{g.type}</span>
+                  <input
+                    type="color"
+                    value={g.color}
+                    onChange={(e) =>
+                      onChangeGraphicLayers(
+                        graphicLayers.map((item) =>
+                          item.id === g.id ? { ...item, color: e.target.value } : item
+                        )
+                      )
+                    }
+                    className="w-6 h-5 rounded bg-zinc-900 border border-zinc-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeGraphicLayers(
+                        graphicLayers.map((item) =>
+                          item.id === g.id ? { ...item, zIndex: item.zIndex > 2 ? 1 : 3 } : item
+                        )
+                      )
+                    }
+                    className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                  >
+                    {g.zIndex > 2 ? 'Front' : 'Behind'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeGraphicLayers(
+                        graphicLayers.map((item) =>
+                          item.id === g.id ? { ...item, visible: !item.visible } : item
+                        )
+                      )
+                    }
+                    className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                  >
+                    {g.visible ? 'Hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeGraphicLayers(graphicLayers.filter((item) => item.id !== g.id))
+                    }
+                    className="px-1.5 py-0.5 rounded bg-red-950/60 border border-red-800 text-red-300 text-[10px]"
+                  >
+                    Del
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* COLOURS TAB */}
       {tab === 'colours' && (

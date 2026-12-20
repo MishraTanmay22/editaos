@@ -57,10 +57,40 @@ describe('CommandLayer & NativeCapabilities', () => {
     expect(audit.ok).toBe(true);
   });
 
-  it('rejects malformed commands safely', () => {
+  it('rejects malformed commands, unknown presets, nonexistent layers, and locked layers', () => {
     const project = makeProject();
-    const res = executeProjectCommand(project, { type: 'shell_exec', cmd: 'rm -rf /' });
-    expect(res.ok).toBe(false);
+    expect(executeProjectCommand(project, { type: 'shell_exec', cmd: 'rm -rf /' }).ok).toBe(false);
+    expect(
+      executeProjectCommand(project, {
+        type: 'apply_animation',
+        layerId: DEFAULT_TEXT_LAYER_ID,
+        presetId: 'not-a-real-preset',
+      }).ok
+    ).toBe(false);
+    expect(
+      executeProjectCommand(project, {
+        type: 'set_typography',
+        layerId: 'nonexistent-layer',
+        content: 'X',
+      }).ok
+    ).toBe(false);
+
+    const lockedProject: ReelicProject = {
+      ...project,
+      billboard: {
+        ...project.billboard,
+        layers: project.billboard.layers.map((l) =>
+          l.id === DEFAULT_TEXT_LAYER_ID && l.type === 'text' ? { ...l, locked: true } : l
+        ),
+      },
+    };
+    expect(
+      executeProjectCommand(lockedProject, {
+        type: 'set_typography',
+        layerId: DEFAULT_TEXT_LAYER_ID,
+        content: 'BLOCKED',
+      }).ok
+    ).toBe(false);
   });
 
   it('validates local output paths against traversal and shell injection', () => {

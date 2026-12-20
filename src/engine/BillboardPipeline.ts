@@ -12,6 +12,7 @@ import { getPlacementSuggestions } from './geometry/PlacementEngine';
 import { extractBackgroundColours } from './colour/ColourExtractor';
 import { analyzeVideoRepresentativeColours } from './colour/FrameColourAnalyzer';
 import type { ExtractedVideoColours } from '@/types/phase3';
+import type { MotionGraphicLayer } from '@/types/phase4';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -79,6 +80,7 @@ export class BillboardPipeline {
 
   private maskConfig: MaskRefinementConfig = { ...DEFAULT_MASK_REFINEMENT };
   private billboardConfig: BillboardConfig = createDefaultBillboardConfig();
+  private graphicLayers: MotionGraphicLayer[] = [];
   private callbacks: PipelineCallbacks;
   private unsubPlayback: (() => void) | null = null;
   private disposed = false;
@@ -217,6 +219,15 @@ export class BillboardPipeline {
     return this.billboardConfig;
   }
 
+  public setGraphicLayers(layers: MotionGraphicLayer[]): void {
+    this.graphicLayers = layers;
+    this.rerenderLastPair();
+  }
+
+  public getGraphicLayers(): MotionGraphicLayer[] {
+    return this.graphicLayers;
+  }
+
   public extractCurrentFrameColours(): ExtractedVideoColours | null {
     if (!this.lastPair) return null;
     const sampleW = 128;
@@ -258,6 +269,7 @@ export class BillboardPipeline {
       maskWidth: this.lastPair.maskWidth,
       maskHeight: this.lastPair.maskHeight,
       config: this.billboardConfig,
+      graphicLayers: this.graphicLayers,
       timestampSec: this.lastPair.timestampMs / 1000,
       onFontLoaded: () => {
         this.rerenderLastPair();

@@ -170,16 +170,24 @@ export class TextRenderer {
       }
     }
 
-    // 2. Optional drop shadow (independently honors shadow.opacity)
+    // 2. Optional drop shadow (independently honors shadow.opacity + animated shadowScale)
     if (layer.shadow?.enabled) {
+      const ss = anim.shadowScale;
       ctx.shadowColor = applyColorOpacity(layer.shadow.color, layer.shadow.opacity);
-      ctx.shadowBlur = Math.max(0, layer.shadow.blurRatio * fontSizePx);
-      ctx.shadowOffsetX = layer.shadow.offsetXRatio * fontSizePx;
-      ctx.shadowOffsetY = layer.shadow.offsetYRatio * fontSizePx;
+      ctx.shadowBlur = Math.max(0, layer.shadow.blurRatio * fontSizePx * ss);
+      ctx.shadowOffsetX = layer.shadow.offsetXRatio * fontSizePx * ss;
+      ctx.shadowOffsetY = layer.shadow.offsetYRatio * fontSizePx * ss;
     }
 
-    // 3. Build fill style (solid or gradient)
-    const fillStyle = this.resolveFillStyle(ctx, layer, lines, fontSizePx, lineHeightPx);
+    // 3. Build fill style (solid or animated gradient)
+    const fillStyle = this.resolveFillStyle(
+      ctx,
+      layer,
+      lines,
+      fontSizePx,
+      lineHeightPx,
+      anim.gradientShift
+    );
     const outlineOnly = Boolean(layer.outline?.enabled && layer.outline.outlineOnly);
 
     if (!outlineOnly) {
@@ -189,21 +197,37 @@ export class TextRenderer {
       }
     }
 
-    // Clear shadow before outline so outline stays crisp
+    // Clear shadow before outline / sweep highlight so strokes stay crisp
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
 
-    // 4. Optional outline stroke
-    if (layer.outline?.enabled && layer.outline.widthRatio > 0) {
+    // 4. Optional outline stroke (supports animated outlineProgress reveal)
+    if (layer.outline?.enabled && layer.outline.widthRatio > 0 && anim.outlineProgress > 0.01) {
       ctx.save();
-      ctx.globalAlpha *= Math.max(0, Math.min(1, layer.outline.opacity));
+      ctx.globalAlpha *= Math.max(0, Math.min(1, layer.outline.opacity * anim.outlineProgress));
       ctx.strokeStyle = layer.outline.color;
       ctx.lineWidth = Math.max(1, layer.outline.widthRatio * fontSizePx);
+      if (anim.outlineProgress < 0.999) {
+        ctx.setLineDash([fontSizePx * 4 * anim.outlineProgress, fontSizePx * 8]);
+      }
       for (let i = 0; i < lines.length; i++) {
         this.drawLine(ctx, lines[i], 0, startY + i * lineHeightPx, letterSpacingPx, layer.alignment, 'stroke');
       }
+      ctx.restore();
+    }
+
+    // 5. Optional sweep highlight bar across text
+    if (anim.highlightProgress > 0.01 && anim.highlightProgress < 0.999) {
+      const maxLineW = Math.max(fontSizePx, ...lines.map((l) => ctx.measureText(l).width));
+      const totalH = Math.max(fontSizePx, lines.length * lineHeightPx);
+      const barW = Math.max(16, maxLineW * 0.2);
+      const hx = -maxLineW * 0.6 + (maxLineW * 1.2 + barW) * anim.highlightProgress;
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.fillRect(hx - barW * 0.5, -totalH * 0.6, barW, totalH * 1.2);
       ctx.restore();
     }
 
@@ -295,7 +319,8 @@ export class TextRenderer {
     layer: TextLayerConfig,
     lines: string[],
     fontSizePx: number,
-    lineHeightPx: number
+    lineHeightPx: number,
+    gradientShift = 0
   ): string | CanvasGradient {
     if (layer.fillMode !== 'gradient' || !layer.gradient || layer.gradient.stops.length < 2) {
       return layer.color;
@@ -312,12 +337,13 @@ export class TextRenderer {
       for (const stop of layer.gradient.stops) {
         const stopColor =
           stop.opacity !== undefined ? applyColorOpacity(stop.color, stop.opacity) : stop.color;
-        grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stopColor);
+        const shiftedPos = (stop.position + gradientShift) % 1;
+        grad.addColorStop(Math.max(0, Math.min(1, shiftedPos)), stopColor);
       }
       return grad;
     }
 
-    const angleRad = ((layer.gradient.angleDeg - 90) * Math.PI) / 180;
+    const angleRad = ((layer.gradient.angleDeg - 90 + gradientShift * 360) * Math.PI) / 180;
     const halfDiag = Math.max(maxLineW, totalH) * 0.5;
     const dx = Math.cos(angleRad) * halfDiag;
     const dy = Math.sin(angleRad) * halfDiag;

@@ -1,5 +1,6 @@
 import { TextRenderer } from '@/engine/typography/TextRenderer';
 import { MaskProcessor } from '@/engine/segmentation/MaskProcessor';
+import { renderMotionGraphic } from '@/engine/motion/MotionPrimitives';
 import {
   BILLBOARD_FRAGMENT_SHADER,
   BILLBOARD_VERTEX_SHADER,
@@ -10,6 +11,7 @@ import {
   type RenderingBackend,
   type TextLayerConfig,
 } from '@/types/billboard';
+import type { MotionGraphicLayer } from '@/types/phase4';
 
 export interface CompositeFrameInput {
   targetCanvas: HTMLCanvasElement;
@@ -20,6 +22,7 @@ export interface CompositeFrameInput {
   maskWidth: number;
   maskHeight: number;
   config: BillboardConfig;
+  graphicLayers?: MotionGraphicLayer[];
   timestampSec?: number;
   onFontLoaded?: () => void;
 }
@@ -112,6 +115,16 @@ export class BillboardCompositor {
       baseCtx.restore();
     }
 
+    const ts = input.timestampSec ?? 0;
+    const allGraphics = input.graphicLayers ?? [];
+    const behindGraphics = allGraphics.filter((g) => g.visible && g.zIndex <= fgZ);
+    const frontGraphics = allGraphics.filter((g) => g.visible && g.zIndex > fgZ);
+
+    // 1.5. Draw motion graphic primitives positioned BEHIND foreground
+    for (const g of behindGraphics) {
+      renderMotionGraphic(baseCtx, g, width, height, ts);
+    }
+
     // 2. Draw text layers positioned BEHIND foreground using bounded cache
     const behindTexts = sortedLayers.filter(
       (l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible
@@ -122,12 +135,12 @@ export class BillboardCompositor {
         width,
         height,
         input.onFontLoaded,
-        input.timestampSec ?? 0
+        ts
       );
       baseCtx.drawImage(cached, 0, 0);
     }
 
-    // 3. Composite foreground person above base (video + behind texts)
+    // 3. Composite foreground person above base (video + behind texts/graphics)
     const shouldCompositeFg =
       Boolean(fgLayer?.visible) &&
       (fgLayer?.opacity ?? 0) > 0 &&
@@ -141,6 +154,7 @@ export class BillboardCompositor {
 
     const usedWebGL =
       frontTexts.length === 0 &&
+      frontGraphics.length === 0 &&
       this.tryRenderWebGL2(
         input.targetCanvas,
         input.sourceFrame,
@@ -167,7 +181,8 @@ export class BillboardCompositor {
         fgLayer?.opacity ?? 1,
         frontTexts,
         input.onFontLoaded,
-        input.timestampSec ?? 0
+        ts,
+        frontGraphics
       );
     }
 
@@ -237,7 +252,8 @@ export class BillboardCompositor {
     fgOpacity: number,
     frontTexts: TextLayerConfig[],
     onFontLoaded?: () => void,
-    timestampSec = 0
+    timestampSec = 0,
+    frontGraphics: MotionGraphicLayer[] = []
   ): void {
     const ctx = targetCanvas.getContext('2d');
     if (!ctx) return;
@@ -269,6 +285,10 @@ export class BillboardCompositor {
         fgCtx.putImageData(frameData, 0, 0);
         ctx.drawImage(fgCanvas, 0, 0, width, height);
       }
+    }
+
+    for (const g of frontGraphics) {
+      renderMotionGraphic(ctx, g, width, height, timestampSec);
     }
 
     for (const textLayer of frontTexts) {

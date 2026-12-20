@@ -11,6 +11,7 @@ import {
   setTextLayerOrder,
   updateTextLayer,
 } from '@/engine/billboard/BillboardConfig';
+import type { MotionGraphicLayer } from '@/types/phase4';
 import Phase3Controls from './editor/Phase3Controls';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -56,6 +57,7 @@ export default function BillboardWorkspace() {
   const [textInFront, setTextInFront] = useState(false);
   const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
   const [subjectBounds, setSubjectBounds] = useState<SubjectBounds | null>(null);
+  const [graphicLayers, setGraphicLayers] = useState<MotionGraphicLayer[]>([]);
 
   const [maskConfig, setMaskConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
   const [billboardConfig, setBillboardConfig] = useState<BillboardConfig>(() =>
@@ -542,6 +544,12 @@ export default function BillboardWorkspace() {
                 subjectBounds={subjectBounds}
                 videoWidth={videoMeta?.width ?? 1280}
                 videoHeight={videoMeta?.height ?? 720}
+                videoDurationSec={videoMeta?.durationSec ?? 30}
+                graphicLayers={graphicLayers}
+                onChangeGraphicLayers={(nextLayers) => {
+                  setGraphicLayers(nextLayers);
+                  pipelineRef.current?.setGraphicLayers(nextLayers);
+                }}
               />
               {suggestions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/40">

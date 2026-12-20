@@ -95,16 +95,34 @@ export class MaskProcessor {
     }
 
     const output = new Uint8ClampedArray(dstWidth * dstHeight);
-    const xRatio = srcWidth / dstWidth;
-    const yRatio = srcHeight / dstHeight;
+    if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
+      return output;
+    }
+
+    const xScale = srcWidth > 1 && dstWidth > 1 ? (srcWidth - 1) / (dstWidth - 1) : 0;
+    const yScale = srcHeight > 1 && dstHeight > 1 ? (srcHeight - 1) / (dstHeight - 1) : 0;
 
     for (let y = 0; y < dstHeight; y++) {
-      const sy = Math.min(srcHeight - 1, Math.floor(y * yRatio));
-      const rowOffset = sy * srcWidth;
-      const dstRowOffset = y * dstWidth;
+      const sy = y * yScale;
+      const y0 = Math.floor(sy);
+      const y1 = Math.min(srcHeight - 1, y0 + 1);
+      const fy = sy - y0;
+      const invFy = 1 - fy;
+
+      const row0 = y0 * srcWidth;
+      const row1 = y1 * srcWidth;
+      const dstRow = y * dstWidth;
+
       for (let x = 0; x < dstWidth; x++) {
-        const sx = Math.min(srcWidth - 1, Math.floor(x * xRatio));
-        output[dstRowOffset + x] = mask[rowOffset + sx];
+        const sx = x * xScale;
+        const x0 = Math.floor(sx);
+        const x1 = Math.min(srcWidth - 1, x0 + 1);
+        const fx = sx - x0;
+        const invFx = 1 - fx;
+
+        const top = mask[row0 + x0] * invFx + mask[row0 + x1] * fx;
+        const bottom = mask[row1 + x0] * invFx + mask[row1 + x1] * fx;
+        output[dstRow + x] = Math.round(top * invFy + bottom * fy);
       }
     }
 

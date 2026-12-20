@@ -58,7 +58,13 @@ export class BillboardPipeline {
       this.handleWorkerMessage(event.data);
     };
     this.worker.onerror = (err) => {
+      this.isWorkerBusy = false;
+      for (const bmp of this.inFlightBitmaps.values()) {
+        bmp.close();
+      }
+      this.inFlightBitmaps.clear();
       this.callbacks.onError?.(err.message || 'Segmentation worker error');
+      this.flushPending();
     };
 
     const initMsg: WorkerRequest = {
@@ -117,6 +123,7 @@ export class BillboardPipeline {
 
   public resetProcessing(): void {
     const genId = this.playback.bumpGeneration();
+    this.frameProvider.reset();
     this.performance.reset();
 
     if (this.pendingPacket) {
@@ -182,11 +189,32 @@ export class BillboardPipeline {
       return;
     }
 
+    if (packet.generationId < this.playback.getGenerationId()) {
+      packet.bitmap.close();
+      this.flushPending();
+      return;
+    }
+
     this.isWorkerBusy = true;
+    let workerBitmap: ImageBitmap | null = null;
 
     try {
       // Clone bitmap: one for worker transfer, one kept for foreground compositing
-      const workerBitmap = await createImageBitmap(packet.bitmap);
+      workerBitmap = await createImageBitmap(packet.bitmap);
+
+      // Re-check generation after async clone in case seek/replace/reset happened
+      if (
+        !this.worker ||
+        !this.workerReady ||
+        packet.generationId < this.playback.getGenerationId()
+      ) {
+        workerBitmap.close();
+        packet.bitmap.close();
+        this.isWorkerBusy = false;
+        this.flushPending();
+        return;
+      }
+
       this.inFlightBitmaps.set(packet.frameId, packet.bitmap);
 
       const msg: WorkerRequest = {
@@ -198,10 +226,20 @@ export class BillboardPipeline {
         config: this.config,
       };
 
-      this.worker.postMessage(msg, [workerBitmap]);
+      const toTransfer = workerBitmap;
+      workerBitmap = null; // Ownership transferred to worker
+      this.worker.postMessage(msg, [toTransfer]);
     } catch {
-      packet.bitmap.close();
+      workerBitmap?.close();
+      const kept = this.inFlightBitmaps.get(packet.frameId);
+      if (kept) {
+        kept.close();
+        this.inFlightBitmaps.delete(packet.frameId);
+      } else {
+        packet.bitmap.close();
+      }
       this.isWorkerBusy = false;
+      this.flushPending();
     }
   }
 
@@ -215,6 +253,18 @@ export class BillboardPipeline {
     }
 
     if (msg.type === 'error') {
+      if (msg.frameId !== undefined) {
+        const bmp = this.inFlightBitmaps.get(msg.frameId);
+        if (bmp) {
+          bmp.close();
+          this.inFlightBitmaps.delete(msg.frameId);
+        }
+      } else {
+        for (const bmp of this.inFlightBitmaps.values()) {
+          bmp.close();
+        }
+        this.inFlightBitmaps.clear();
+      }
       this.isWorkerBusy = false;
       this.callbacks.onError?.(msg.message);
       this.flushPending();

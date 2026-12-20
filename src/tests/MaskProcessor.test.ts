@@ -46,12 +46,15 @@ describe('MaskProcessor', () => {
     expect(frame3[0]).toBe(0);
   });
 
-  it('resizes masks to target dimensions', () => {
+  it('resizes masks to target dimensions using bilinear interpolation', () => {
     const processor = new MaskProcessor();
     const src = new Uint8ClampedArray([0, 255, 0, 255]);
-    const resized = processor.resizeMask(src, 2, 2, 4, 4);
-    expect(resized.length).toBe(16);
+    const resized = processor.resizeMask(src, 2, 2, 3, 3);
+    expect(resized.length).toBe(9);
+    // Left column = 0, middle column = interpolated (~128), right column = 255
     expect(resized[0]).toBe(0);
-    expect(resized[3]).toBe(255);
+    expect(resized[1]).toBe(128);
+    expect(resized[2]).toBe(255);
+    expect(resized[4]).toBe(128);
   });
 });

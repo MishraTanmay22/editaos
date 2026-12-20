@@ -31,7 +31,7 @@ export type WorkerResponse =
       backend: InferenceBackend;
     }
   | { type: 'stale'; frameId: number; generationId: number }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; frameId?: number; generationId?: number };
 
 let segmenter: MediaPipeSegmenter | null = null;
 const maskProcessor = new MaskProcessor();
@@ -90,9 +90,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     try {
       const raw = segmenter.segmentFrame(bitmap, timestampMs);
-      bitmap.close();
 
       if (!raw) {
+        const response: WorkerResponse = {
+          type: 'stale',
+          frameId,
+          generationId,
+        };
+        self.postMessage(response);
+        return;
+      }
+
+      if (generationId < activeGenerationId) {
+        const response: WorkerResponse = { type: 'stale', frameId, generationId };
+        self.postMessage(response);
         return;
       }
 
@@ -110,12 +121,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       };
       self.postMessage(response, [refined.buffer]);
     } catch (err) {
-      bitmap.close();
       const response: WorkerResponse = {
         type: 'error',
         message: err instanceof Error ? err.message : String(err),
+        frameId,
+        generationId,
       };
       self.postMessage(response);
+    } finally {
+      bitmap.close();
     }
   }
 };

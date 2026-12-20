@@ -56,6 +56,10 @@ export class FrameProvider {
     this.video = null;
   }
 
+  public reset(): void {
+    this.lastCapturedMediaTime = -1;
+  }
+
   public async captureSingleFrame(video: HTMLVideoElement): Promise<FramePacket | null> {
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
       return null;
@@ -63,14 +67,21 @@ export class FrameProvider {
     const timestampMs = Math.round((video.currentTime || 0) * 1000);
     const generationId = this.controller.getGenerationId();
     const frameId = ++this.frameCounter;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
     const bitmap = await createImageBitmap(video);
+
+    if (this.controller.getGenerationId() !== generationId) {
+      bitmap.close();
+      return null;
+    }
 
     return {
       frameId,
       generationId,
       timestampMs,
-      width: video.videoWidth,
-      height: video.videoHeight,
+      width,
+      height,
       bitmap,
     };
   }
@@ -105,10 +116,15 @@ export class FrameProvider {
         const generationId = this.controller.getGenerationId();
         const frameId = ++this.frameCounter;
         const timestampMs = Math.round(mediaTimeSec * 1000);
+        const width = this.video.videoWidth;
+        const height = this.video.videoHeight;
         const bitmap = await createImageBitmap(this.video);
 
-        if (!this.running) {
+        if (!this.running || this.controller.getGenerationId() !== generationId) {
           bitmap.close();
+          if (this.running) {
+            this.scheduleNext();
+          }
           return;
         }
 
@@ -116,8 +132,8 @@ export class FrameProvider {
           frameId,
           generationId,
           timestampMs,
-          width: this.video.videoWidth,
-          height: this.video.videoHeight,
+          width,
+          height,
           bitmap,
         });
       } catch {

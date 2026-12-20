@@ -21,6 +21,7 @@ import {
   type PlaybackState,
   type PreviewQuality,
   type SegmentationMetrics,
+  type SubjectBounds,
   type TextLayerConfig,
   type VideoMetadata,
   type WorkerLifecycleState,
@@ -54,6 +55,7 @@ export default function BillboardWorkspace() {
   const [showDebugPreviews, setShowDebugPreviews] = useState(false);
   const [textInFront, setTextInFront] = useState(false);
   const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
+  const [subjectBounds, setSubjectBounds] = useState<SubjectBounds | null>(null);
 
   const [maskConfig, setMaskConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
   const [billboardConfig, setBillboardConfig] = useState<BillboardConfig>(() =>
@@ -99,7 +101,10 @@ export default function BillboardWorkspace() {
       onWorkerState: (s) => setWorkerState(s),
       onMetrics: (m) => setMetrics(m),
       onPlaybackState: (s) => setPlayback(s),
-      onSubjectUpdate: (_bounds, suggs) => setSuggestions(suggs),
+      onSubjectUpdate: (bounds, suggs) => {
+        setSubjectBounds(bounds);
+        setSuggestions(suggs);
+      },
       onError: (msg) => setErrorMsg(msg),
     });
 
@@ -474,6 +479,7 @@ export default function BillboardWorkspace() {
           {textLayer && (
             <div className="lg:col-span-2 flex flex-col gap-2">
               <Phase3Controls
+                key={textLayer.id}
                 billboardConfig={billboardConfig}
                 activeLayer={textLayer}
                 onUpdateLayer={updateText}
@@ -530,6 +536,12 @@ export default function BillboardWorkspace() {
                   applyBillboardConfig(createDefaultBillboardConfig());
                 }}
                 onExtractColours={() => pipelineRef.current?.extractCurrentFrameColours() ?? null}
+                onAnalyzeVideoColours={async () =>
+                  (await pipelineRef.current?.analyzeRepresentativeVideoColours()) ?? null
+                }
+                subjectBounds={subjectBounds}
+                videoWidth={videoMeta?.width ?? 1280}
+                videoHeight={videoMeta?.height ?? 720}
               />
               {suggestions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/40">

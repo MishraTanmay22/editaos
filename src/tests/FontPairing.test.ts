@@ -3,10 +3,10 @@ import { FONT_REGISTRY, listAvailableFonts } from '@/engine/typography/FontRegis
 import { recommendFontPairings } from '@/engine/typography/FontPairingEngine';
 
 describe('FontRegistry & FontPairingEngine', () => {
-  it('contains 50+ SIL OFL-1.1 curated font families including 20 bundled local fonts', () => {
-    expect(FONT_REGISTRY.length).toBeGreaterThanOrEqual(50);
+  it('contains 56 SIL OFL-1.1 curated font families with 56/56 bundled locally', () => {
+    expect(FONT_REGISTRY.length).toBe(56);
     const bundled = listAvailableFonts({ bundledOnly: true });
-    expect(bundled.length).toBe(20);
+    expect(bundled.length).toBe(56);
     expect(FONT_REGISTRY.every((f) => f.license === 'OFL-1.1')).toBe(true);
   });
 

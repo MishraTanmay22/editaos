@@ -440,12 +440,29 @@ export class BillboardPipeline {
       }
 
       const maskStart = performance.now();
-      const refined = this.maskProcessor.process(
-        raw.confidence,
-        raw.width,
-        raw.height,
-        this.maskConfig
-      );
+      // Refine at <=320px max edge (16x fewer pixels than 1280x720) — WebGL2 LINEAR texture filtering
+      // upscales the refined mask smoothly to full source resolution with zero visible quality loss.
+      const maxMaskEdge = 320;
+      let segW = raw.width;
+      let segH = raw.height;
+      let segConf = raw.confidence;
+      if (Math.max(raw.width, raw.height) > maxMaskEdge) {
+        const scale = maxMaskEdge / Math.max(raw.width, raw.height);
+        segW = Math.max(1, Math.round(raw.width * scale));
+        segH = Math.max(1, Math.round(raw.height * scale));
+        const downsampled = new Float32Array(segW * segH);
+        const xRatio = raw.width / segW;
+        const yRatio = raw.height / segH;
+        for (let y = 0; y < segH; y++) {
+          const sy = Math.min(raw.height - 1, Math.floor(y * yRatio)) * raw.width;
+          const dy = y * segW;
+          for (let x = 0; x < segW; x++) {
+            downsampled[dy + x] = raw.confidence[sy + Math.min(raw.width - 1, Math.floor(x * xRatio))];
+          }
+        }
+        segConf = downsampled;
+      }
+      const refined = this.maskProcessor.process(segConf, segW, segH, this.maskConfig);
       const maskRefinementLatencyMs = performance.now() - maskStart;
 
       this.clearCachedPair();
@@ -457,30 +474,30 @@ export class BillboardPipeline {
         sourceWidth: packet.bitmap.width,
         sourceHeight: packet.bitmap.height,
         maskData: refined,
-        maskWidth: raw.width,
-        maskHeight: raw.height,
+        maskWidth: segW,
+        maskHeight: segH,
       };
 
       this.rerenderLastPair();
 
       if (this.maskCanvas) {
-        this.extractor.renderMaskPreview(this.maskCanvas, refined, raw.width, raw.height);
+        this.extractor.renderMaskPreview(this.maskCanvas, refined, segW, segH);
       }
       if (this.foregroundCanvas) {
         this.extractor.renderIsolatedForeground(
           this.foregroundCanvas,
           packet.bitmap,
           refined,
-          raw.width,
-          raw.height
+          segW,
+          segH
         );
       }
 
       const now = performance.now();
       if (now - this.lastSubjectEmitMs >= 200 || !this.playback.getState().isPlaying) {
         this.lastSubjectEmitMs = now;
-        const bounds = inspectSubjectBounds(refined, raw.width, raw.height);
-        const suggestions = getPlacementSuggestions(bounds, refined, raw.width, raw.height);
+        const bounds = inspectSubjectBounds(refined, segW, segH);
+        const suggestions = getPlacementSuggestions(bounds, refined, segW, segH);
         this.callbacks.onSubjectUpdate?.(bounds, suggestions);
       }
 

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { FONT_REGISTRY, listAvailableFonts } from '@/engine/typography/FontRegistry';
+import React, { useMemo, useRef, useState } from 'react';
+import { FONT_REGISTRY, getFontMetadata, listAvailableFonts } from '@/engine/typography/FontRegistry';
 import { recommendFontPairings } from '@/engine/typography/FontPairingEngine';
+import { calculateAutoTextSize } from '@/engine/typography/TextSizingEngine';
 import { COLOUR_HARMONIES, generatePaletteBatch } from '@/engine/colour/PaletteGenerator';
 import { evaluateColourContrast } from '@/engine/colour/ContrastAnalyzer';
 import { STYLE_PRESETS } from '@/engine/styling/StylePresetRegistry';
@@ -11,12 +12,12 @@ import {
   generateStyleVariations,
   type StyleVariation,
 } from '@/engine/styling/StyleVariationEngine';
-import {
-  SUPPORTED_FONT_WEIGHTS,
-  type BillboardConfig,
-  type TextAlignment,
-  type TextCase,
-  type TextLayerConfig,
+import type {
+  BillboardConfig,
+  SubjectBounds,
+  TextAlignment,
+  TextCase,
+  TextLayerConfig,
 } from '@/types/billboard';
 import type {
   ColourHarmony,
@@ -51,6 +52,10 @@ interface Phase3ControlsProps {
   textInFront: boolean;
   onReset: () => void;
   onExtractColours: () => ExtractedVideoColours | null;
+  onAnalyzeVideoColours: () => Promise<ExtractedVideoColours | null>;
+  subjectBounds: SubjectBounds | null;
+  videoWidth: number;
+  videoHeight: number;
 }
 
 export default function Phase3Controls({
@@ -66,11 +71,19 @@ export default function Phase3Controls({
   textInFront,
   onReset,
   onExtractColours,
+  onAnalyzeVideoColours,
+  subjectBounds,
+  videoWidth,
+  videoHeight,
 }: Phase3ControlsProps) {
   const [tab, setTab] = useState<EditorTab>('typography');
   const [fontSearch, setFontSearch] = useState('');
   const [fontCategory, setFontCategory] = useState<FontCategory | 'all'>('all');
   const [hexDraft, setHexDraft] = useState(activeLayer.color);
+  const [isAnalyzingVideo, setIsAnalyzingVideo] = useState(false);
+  const [colourAnalysisStatus, setColourAnalysisStatus] = useState<string | null>(null);
+  const [sizingNote, setSizingNote] = useState<string | null>(null);
+  const analysisReqRef = useRef(0);
 
   const [harmony, setHarmony] = useState<ColourHarmony>('high-contrast-editorial');
   const [paletteSeed, setPaletteSeed] = useState(101);
@@ -87,7 +100,7 @@ export default function Phase3Controls({
       listAvailableFonts({
         category: fontCategory === 'all' ? undefined : fontCategory,
         search: fontSearch,
-      }).slice(0, 24),
+      }),
     [fontCategory, fontSearch]
   );
 
@@ -138,7 +151,34 @@ export default function Phase3Controls({
     (l): l is TextLayerConfig => l.type === 'text'
   );
 
-  const availableWeights = SUPPORTED_FONT_WEIGHTS[activeLayer.fontFamily] ?? [400];
+  const availableWeights = getFontMetadata(activeLayer.fontFamily)?.weights ?? [400];
+
+  const runAutoSize = (strategy: 'fit-width' | 'oversized-editorial' | 'subject-relative') => {
+    const bounds: SubjectBounds = subjectBounds ?? {
+      minX: 0.25,
+      minY: 0.15,
+      maxX: 0.75,
+      maxY: 0.85,
+      width: 0.5,
+      height: 0.7,
+      centerX: 0.5,
+      centerY: 0.5,
+      coverage: 0.22,
+      isEmpty: false,
+    };
+    const res = calculateAutoTextSize({
+      text: activeLayer.content || 'BILLBOARD',
+      bounds,
+      frameWidth: videoWidth || 1280,
+      frameHeight: videoHeight || 720,
+      strategy,
+    });
+    const updates: Partial<Omit<TextLayerConfig, 'id' | 'type'>> = {};
+    if (!locks.has('fontSize')) updates.fontSize = res.fontSize;
+    if (!locks.has('position')) updates.position = { x: activeLayer.position.x, y: res.positionY };
+    onUpdateLayer(updates);
+    setSizingNote(`${res.framing} — ${res.reasoning}`);
+  };
 
   return (
     <div className="lg:col-span-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col gap-3">
@@ -200,7 +240,7 @@ export default function Phase3Controls({
                 value={activeLayer.fontFamily}
                 onChange={(e) => {
                   const ff = e.target.value;
-                  const ws = SUPPORTED_FONT_WEIGHTS[ff] ?? [400];
+                  const ws = getFontMetadata(ff)?.weights ?? [400];
                   onUpdateLayer({
                     fontFamily: ff,
                     fontWeight: ws.includes(activeLayer.fontWeight) ? activeLayer.fontWeight : ws[0],
@@ -275,16 +315,26 @@ export default function Phase3Controls({
                 <option value="lowercase">lowercase</option>
               </select>
             </label>
-            <div className="flex items-end">
+            <div className="flex items-end gap-1">
               <button
                 type="button"
-                onClick={() => onUpdateLayer({ scale: 1.05, rotation: 0, position: { x: 0.5, y: 0.3 }, fontSize: 0.14 })}
-                className="w-full px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+                onClick={() => runAutoSize('fit-width')}
+                className="flex-1 px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[11px]"
               >
-                Fit Frame
+                Auto Fit
+              </button>
+              <button
+                type="button"
+                onClick={() => runAutoSize('subject-relative')}
+                className="flex-1 px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[11px]"
+              >
+                Subject
               </button>
             </div>
           </div>
+          {sizingNote && (
+            <div className="text-[11px] text-zinc-400">{sizingNote}</div>
+          )}
 
           {/* Advanced Style Toggles: Outline / Shadow / Extrusion */}
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-800">
@@ -470,23 +520,59 @@ export default function Phase3Controls({
               data-testid="extract-colours-btn"
               onClick={() => {
                 const res = onExtractColours();
-                if (res) setExtracted(res);
+                if (res) {
+                  setExtracted(res);
+                  setColourAnalysisStatus(`Analyzed current frame (${res.sampleCount} samples)`);
+                }
               }}
               className="px-2.5 py-1 rounded bg-zinc-100 text-zinc-950 font-medium hover:bg-white"
             >
-              Analyze Video Background
+              Analyze Current Frame
+            </button>
+            <button
+              type="button"
+              disabled={isAnalyzingVideo}
+              data-testid="analyze-video-colours-btn"
+              onClick={() => {
+                const reqId = ++analysisReqRef.current;
+                setIsAnalyzingVideo(true);
+                setColourAnalysisStatus('Sampling representative video frames...');
+                void onAnalyzeVideoColours()
+                  .then((res) => {
+                    if (reqId !== analysisReqRef.current) return;
+                    if (res) {
+                      setExtracted(res);
+                      setColourAnalysisStatus(`Representative video palette (${res.sampleCount} bg samples)`);
+                    } else {
+                      setColourAnalysisStatus('No suitable frames found');
+                    }
+                  })
+                  .catch((err) => {
+                    if (reqId !== analysisReqRef.current) return;
+                    setColourAnalysisStatus(err instanceof Error ? err.message : 'Analysis failed');
+                  })
+                  .finally(() => {
+                    if (reqId === analysisReqRef.current) setIsAnalyzingVideo(false);
+                  });
+              }}
+              className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-zinc-200"
+            >
+              {isAnalyzingVideo ? 'Analyzing...' : 'Analyze Entire Video'}
             </button>
             <button
               type="button"
               onClick={() => setPaletteSeed((s) => s + 137)}
               className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
             >
-              Regenerate Palettes
+              Regenerate
             </button>
             <span className="text-[11px] font-mono text-zinc-400 ml-auto">
               Contrast: {contrast.ratio}:1 ({contrast.passesLargeText ? 'AA OK' : 'Low'})
             </span>
           </div>
+          {colourAnalysisStatus && (
+            <div className="text-[11px] text-zinc-400">{colourAnalysisStatus}</div>
+          )}
 
           {extracted && (
             <div className="flex items-center gap-2 pt-1 border-t border-zinc-800">
@@ -644,7 +730,8 @@ export default function Phase3Controls({
                   setHexDraft(updated.color);
                   onUpdateLayer(updated);
                 }}
-                className="px-2 py-1.5 rounded border border-zinc-800 bg-zinc-950 hover:border-zinc-600 text-left text-[11px] truncate"
+                className="px-2 py-1.5 rounded border border-zinc-800 bg-zinc-950 hover:border-zinc-600 text-left text-[12px] truncate"
+                style={{ fontFamily: `"${preset.fontFamily}", sans-serif`, color: preset.defaultColor ?? '#E4E4E7' }}
               >
                 {preset.name}
               </button>

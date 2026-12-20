@@ -6,13 +6,56 @@ export function formatTextContent(content: string, textCase: TextLayerConfig['te
   return content;
 }
 
+interface CacheEntry {
+  key: string;
+  canvas: HTMLCanvasElement;
+}
+
+const MAX_CACHE_ENTRIES = 8;
+
 /**
- * Reusable typography renderer with texture caching.
- * Renders a TextLayerConfig into an HTMLCanvasElement or directly onto a 2D context.
+ * Reusable typography renderer with bounded multi-layer canvas caching
+ * and font-loading invalidation.
  */
 export class TextRenderer {
-  private cacheKey = '';
-  private cacheCanvas: HTMLCanvasElement | null = null;
+  private cache = new Map<string, CacheEntry>();
+  private loadedFonts = new Set<string>();
+  private loadingFonts = new Set<string>();
+  private fontVersion = 0;
+
+  public getFontVersion(): number {
+    return this.fontVersion;
+  }
+
+  public ensureFontLoaded(
+    fontFamily: string,
+    fontWeight: number,
+    onLoaded?: () => void
+  ): void {
+    if (typeof document === 'undefined' || !('fonts' in document)) {
+      return;
+    }
+    const fontKey = `${fontWeight} "${fontFamily}"`;
+    if (this.loadedFonts.has(fontKey) || this.loadingFonts.has(fontKey)) {
+      return;
+    }
+
+    this.loadingFonts.add(fontKey);
+    void document.fonts
+      .load(`${fontWeight} 64px "${fontFamily}"`)
+      .then((faces) => {
+        this.loadingFonts.delete(fontKey);
+        if (faces.length > 0) {
+          this.loadedFonts.add(fontKey);
+          this.fontVersion += 1;
+          this.cache.clear();
+          onLoaded?.();
+        }
+      })
+      .catch(() => {
+        this.loadingFonts.delete(fontKey);
+      });
+  }
 
   public renderToContext(
     ctx: CanvasRenderingContext2D,
@@ -58,9 +101,13 @@ export class TextRenderer {
   public getCachedLayerCanvas(
     layer: TextLayerConfig,
     frameWidth: number,
-    frameHeight: number
+    frameHeight: number,
+    onFontLoaded?: () => void
   ): HTMLCanvasElement {
+    this.ensureFontLoaded(layer.fontFamily, layer.fontWeight, onFontLoaded);
+
     const key = JSON.stringify({
+      fv: this.fontVersion,
       w: frameWidth,
       h: frameHeight,
       content: layer.content,
@@ -80,29 +127,45 @@ export class TextRenderer {
       visible: layer.visible,
     });
 
-    if (this.cacheCanvas && this.cacheKey === key) {
-      return this.cacheCanvas;
+    const existing = this.cache.get(layer.id);
+    if (existing && existing.key === key) {
+      return existing.canvas;
     }
 
-    if (!this.cacheCanvas) {
-      this.cacheCanvas = document.createElement('canvas');
+    let canvas = existing?.canvas;
+    if (!canvas) {
+      if (this.cache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = this.cache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.cache.delete(oldestKey);
+        }
+      }
+      canvas = document.createElement('canvas');
     }
-    this.cacheCanvas.width = frameWidth;
-    this.cacheCanvas.height = frameHeight;
 
-    const ctx = this.cacheCanvas.getContext('2d');
+    if (canvas.width !== frameWidth || canvas.height !== frameHeight) {
+      canvas.width = frameWidth;
+      canvas.height = frameHeight;
+    }
+
+    const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.clearRect(0, 0, frameWidth, frameHeight);
       this.renderToContext(ctx, layer, frameWidth, frameHeight);
     }
 
-    this.cacheKey = key;
-    return this.cacheCanvas;
+    this.cache.set(layer.id, { key, canvas });
+    return canvas;
+  }
+
+  public getCacheSize(): number {
+    return this.cache.size;
   }
 
   public dispose(): void {
-    this.cacheCanvas = null;
-    this.cacheKey = '';
+    this.cache.clear();
+    this.loadedFonts.clear();
+    this.loadingFonts.clear();
   }
 
   private drawLineWithLetterSpacing(

@@ -57,6 +57,7 @@ export interface SegmentationMetrics {
   renderingBackend: RenderingBackend;
   workerState: WorkerLifecycleState;
   inferenceLatencyMs: number;
+  maskRefinementLatencyMs: number;
   compositingLatencyMs: number;
   processingFps: number;
   droppedFrames: number;
@@ -178,6 +179,16 @@ export const SUPPORTED_FONTS = [
   'Archivo Black',
   'Barlow Condensed',
 ] as const;
+
+export const SUPPORTED_FONT_WEIGHTS: Record<string, readonly number[]> = {
+  Anton: [400],
+  'Bebas Neue': [400],
+  'Archivo Black': [400],
+  Oswald: [400, 500, 600, 700],
+  Inter: [400, 600, 700, 800, 900],
+  Montserrat: [400, 600, 700, 800, 900],
+  'Barlow Condensed': [400, 600, 700, 800, 900],
+};
 
 export const DEFAULT_MASK_REFINEMENT: MaskRefinementConfig = {
   confidenceThreshold: 0.5,

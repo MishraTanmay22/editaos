@@ -20,6 +20,12 @@ export interface CompositeFrameInput {
   maskWidth: number;
   maskHeight: number;
   config: BillboardConfig;
+  onFontLoaded?: () => void;
+}
+
+interface TextureSize {
+  width: number;
+  height: number;
 }
 
 export class BillboardCompositor {
@@ -33,11 +39,27 @@ export class BillboardCompositor {
   private videoTex: WebGLTexture | null = null;
   private baseTex: WebGLTexture | null = null;
   private maskTex: WebGLTexture | null = null;
+  private videoTexSize: TextureSize = { width: 0, height: 0 };
+  private baseTexSize: TextureSize = { width: 0, height: 0 };
+  private maskTexSize: TextureSize = { width: 0, height: 0 };
+  private uniforms: {
+    videoTex: WebGLUniformLocation | null;
+    baseTex: WebGLUniformLocation | null;
+    maskTex: WebGLUniformLocation | null;
+    hasForeground: WebGLUniformLocation | null;
+    foregroundOpacity: WebGLUniformLocation | null;
+  } | null = null;
   private backend: RenderingBackend = 'CANVAS2D';
   private glInitialized = false;
+  private contextLostHandler: ((e: Event) => void) | null = null;
+  private contextRestoredHandler: (() => void) | null = null;
 
   public getBackend(): RenderingBackend {
     return this.backend;
+  }
+
+  public getTextCacheSize(): number {
+    return this.textRenderer.getCacheSize();
   }
 
   public computeRenderDimensions(
@@ -53,9 +75,9 @@ export class BillboardCompositor {
   }
 
   /**
-   * Renders the full Billboard stack:
-   * Default order: video (0) -> text (1) -> foreground (2)
-   * Respects layer visibility, opacity, and zIndex (supports debug text-in-front).
+   * Renders the full Billboard stack onto targetCanvas (strictly 2D presentation surface).
+   * WebGL2 runs on an internal offscreen glCanvas and presents via drawImage, ensuring
+   * seamless switching between WEBGL2 and CANVAS2D without context-type conflicts.
    */
   public render(input: CompositeFrameInput): number {
     const start = performance.now();
@@ -89,12 +111,17 @@ export class BillboardCompositor {
       baseCtx.restore();
     }
 
-    // 2. Draw text layers positioned BEHIND foreground (using cached typography canvas)
+    // 2. Draw text layers positioned BEHIND foreground using bounded cache
     const behindTexts = sortedLayers.filter(
       (l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible
     );
     for (const textLayer of behindTexts) {
-      const cached = this.textRenderer.getCachedLayerCanvas(textLayer, width, height);
+      const cached = this.textRenderer.getCachedLayerCanvas(
+        textLayer,
+        width,
+        height,
+        input.onFontLoaded
+      );
       baseCtx.drawImage(cached, 0, 0);
     }
 
@@ -115,6 +142,8 @@ export class BillboardCompositor {
       this.tryRenderWebGL2(
         input.targetCanvas,
         input.sourceFrame,
+        input.sourceWidth,
+        input.sourceHeight,
         baseCanvas,
         shouldCompositeFg ? input.maskData : null,
         input.maskWidth,
@@ -134,7 +163,8 @@ export class BillboardCompositor {
         width,
         height,
         fgLayer?.opacity ?? 1,
-        frontTexts
+        frontTexts,
+        input.onFontLoaded
       );
     }
 
@@ -143,6 +173,22 @@ export class BillboardCompositor {
 
   public dispose(): void {
     this.textRenderer.dispose();
+    if (this.glCanvas) {
+      if (this.contextLostHandler) {
+        this.glCanvas.removeEventListener('webglcontextlost', this.contextLostHandler);
+      }
+      if (this.contextRestoredHandler) {
+        this.glCanvas.removeEventListener('webglcontextrestored', this.contextRestoredHandler);
+      }
+    }
+    this.disposeGlResources();
+    this.baseCanvas = null;
+    this.fgCanvas = null;
+    this.glCanvas = null;
+    this.glInitialized = false;
+  }
+
+  private disposeGlResources(): void {
     if (this.gl) {
       if (this.videoTex) this.gl.deleteTexture(this.videoTex);
       if (this.baseTex) this.gl.deleteTexture(this.baseTex);
@@ -154,10 +200,10 @@ export class BillboardCompositor {
     this.videoTex = null;
     this.baseTex = null;
     this.maskTex = null;
-    this.baseCanvas = null;
-    this.fgCanvas = null;
-    this.glCanvas = null;
-    this.glInitialized = false;
+    this.uniforms = null;
+    this.videoTexSize = { width: 0, height: 0 };
+    this.baseTexSize = { width: 0, height: 0 };
+    this.maskTexSize = { width: 0, height: 0 };
   }
 
   private ensureCanvas(kind: 'base' | 'fg' | 'gl', width: number, height: number): HTMLCanvasElement {
@@ -186,7 +232,8 @@ export class BillboardCompositor {
     width: number,
     height: number,
     fgOpacity: number,
-    frontTexts: TextLayerConfig[]
+    frontTexts: TextLayerConfig[],
+    onFontLoaded?: () => void
   ): void {
     const ctx = targetCanvas.getContext('2d');
     if (!ctx) return;
@@ -220,9 +267,13 @@ export class BillboardCompositor {
       }
     }
 
-    // Debug: draw any text layers placed IN FRONT of foreground (cached)
     for (const textLayer of frontTexts) {
-      const cached = this.textRenderer.getCachedLayerCanvas(textLayer, width, height);
+      const cached = this.textRenderer.getCachedLayerCanvas(
+        textLayer,
+        width,
+        height,
+        onFontLoaded
+      );
       ctx.drawImage(cached, 0, 0);
     }
   }
@@ -230,6 +281,8 @@ export class BillboardCompositor {
   private tryRenderWebGL2(
     targetCanvas: HTMLCanvasElement,
     sourceFrame: ImageBitmap | HTMLVideoElement,
+    sourceWidth: number,
+    sourceHeight: number,
     baseCanvas: HTMLCanvasElement,
     maskData: Uint8ClampedArray | null,
     maskWidth: number,
@@ -243,7 +296,8 @@ export class BillboardCompositor {
 
     const gl = this.gl;
     const program = this.glProgram;
-    if (!gl || !program || gl.isContextLost()) {
+    const uniforms = this.uniforms;
+    if (!gl || !program || !uniforms || gl.isContextLost()) {
       return false;
     }
 
@@ -256,44 +310,71 @@ export class BillboardCompositor {
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.useProgram(program);
 
-    // Upload video texture
+    // Upload video texture (use texSubImage2D when dimensions match)
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_videoTex'), 0);
+    if (this.videoTexSize.width === sourceWidth && this.videoTexSize.height === sourceHeight) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame);
+      this.videoTexSize = { width: sourceWidth, height: sourceHeight };
+    }
+    gl.uniform1i(uniforms.videoTex, 0);
 
     // Upload base (video + behind text) texture
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.baseTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, baseCanvas);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_baseTex'), 1);
+    if (this.baseTexSize.width === baseCanvas.width && this.baseTexSize.height === baseCanvas.height) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, baseCanvas);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, baseCanvas);
+      this.baseTexSize = { width: baseCanvas.width, height: baseCanvas.height };
+    }
+    gl.uniform1i(uniforms.baseTex, 1);
 
-    // Upload mask texture (linear GPU interpolation for smooth upscaling!)
+    // Upload mask texture with GPU linear interpolation
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
     if (maskData && maskWidth > 0 && maskHeight > 0) {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.R8,
-        maskWidth,
-        maskHeight,
-        0,
-        gl.RED,
-        gl.UNSIGNED_BYTE,
-        maskData
-      );
-      gl.uniform1i(gl.getUniformLocation(program, 'u_hasForeground'), 1);
+      if (this.maskTexSize.width === maskWidth && this.maskTexSize.height === maskHeight) {
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          0,
+          0,
+          maskWidth,
+          maskHeight,
+          gl.RED,
+          gl.UNSIGNED_BYTE,
+          maskData
+        );
+      } else {
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.R8,
+          maskWidth,
+          maskHeight,
+          0,
+          gl.RED,
+          gl.UNSIGNED_BYTE,
+          maskData
+        );
+        this.maskTexSize = { width: maskWidth, height: maskHeight };
+      }
+      gl.uniform1i(uniforms.hasForeground, 1);
     } else {
-      gl.uniform1i(gl.getUniformLocation(program, 'u_hasForeground'), 0);
+      gl.uniform1i(uniforms.hasForeground, 0);
     }
-    gl.uniform1i(gl.getUniformLocation(program, 'u_maskTex'), 2);
-    gl.uniform1f(gl.getUniformLocation(program, 'u_foregroundOpacity'), fgOpacity);
+    gl.uniform1i(uniforms.maskTex, 2);
+    gl.uniform1f(uniforms.foregroundOpacity, fgOpacity);
 
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    // Present WebGL2 output onto targetCanvas (which stays strictly 2D)
+    // Present WebGL2 output onto strictly-2D targetCanvas
     targetCtx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     targetCtx.drawImage(glCanvas, 0, 0);
     return true;
@@ -308,6 +389,16 @@ export class BillboardCompositor {
         return;
       }
 
+      this.contextLostHandler = (e: Event) => {
+        e.preventDefault();
+        this.disposeGlResources();
+      };
+      this.contextRestoredHandler = () => {
+        this.glInitialized = false;
+      };
+      canvas.addEventListener('webglcontextlost', this.contextLostHandler);
+      canvas.addEventListener('webglcontextrestored', this.contextRestoredHandler);
+
       const vs = this.compileShader(gl, gl.VERTEX_SHADER, BILLBOARD_VERTEX_SHADER);
       const fs = this.compileShader(gl, gl.FRAGMENT_SHADER, BILLBOARD_FRAGMENT_SHADER);
       if (!vs || !fs) return;
@@ -317,7 +408,10 @@ export class BillboardCompositor {
       gl.attachShader(program, vs);
       gl.attachShader(program, fs);
       gl.linkProgram(program);
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        gl.deleteProgram(program);
+        return;
+      }
 
       const quad = new Float32Array([
         -1, -1, 0, 1,
@@ -339,6 +433,13 @@ export class BillboardCompositor {
       this.videoTex = this.createTexture(gl);
       this.baseTex = this.createTexture(gl);
       this.maskTex = this.createTexture(gl);
+      this.uniforms = {
+        videoTex: gl.getUniformLocation(program, 'u_videoTex'),
+        baseTex: gl.getUniformLocation(program, 'u_baseTex'),
+        maskTex: gl.getUniformLocation(program, 'u_maskTex'),
+        hasForeground: gl.getUniformLocation(program, 'u_hasForeground'),
+        foregroundOpacity: gl.getUniformLocation(program, 'u_foregroundOpacity'),
+      };
       this.gl = gl;
       this.glProgram = program;
     } catch {

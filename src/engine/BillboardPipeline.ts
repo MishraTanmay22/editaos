@@ -63,6 +63,8 @@ export class BillboardPipeline {
   private recoveryAttempts = 0;
   private isWorkerBusy = false;
   private lastProcessedGenerationId = -1;
+  private lastMetricsEmitMs = 0;
+  private lastSubjectEmitMs = 0;
   private pendingPacket: FramePacket | null = null;
   private inFlightBitmaps = new Map<number, ImageBitmap>();
   private lastPair: CachedCompositePair | null = null;
@@ -223,10 +225,21 @@ export class BillboardPipeline {
       maskWidth: this.lastPair.maskWidth,
       maskHeight: this.lastPair.maskHeight,
       config: this.billboardConfig,
+      onFontLoaded: () => {
+        this.rerenderLastPair();
+      },
     });
     this.performance.setRenderingBackend(this.compositor.getBackend());
     this.performance.recordCompositingLatency(latency);
-    this.callbacks.onMetrics?.(this.performance.getMetrics());
+    this.emitMetricsThrottled();
+  }
+
+  private emitMetricsThrottled(force = false): void {
+    const now = performance.now();
+    if (force || now - this.lastMetricsEmitMs >= 150) {
+      this.lastMetricsEmitMs = now;
+      this.callbacks.onMetrics?.(this.performance.getMetrics());
+    }
   }
 
   public resetProcessing(): void {
@@ -393,12 +406,14 @@ export class BillboardPipeline {
         return;
       }
 
+      const maskStart = performance.now();
       const refined = this.maskProcessor.process(
         raw.confidence,
         raw.width,
         raw.height,
         this.maskConfig
       );
+      const maskRefinementLatencyMs = performance.now() - maskStart;
 
       this.clearCachedPair();
       this.lastPair = {
@@ -428,13 +443,21 @@ export class BillboardPipeline {
         );
       }
 
-      const bounds = inspectSubjectBounds(refined, raw.width, raw.height);
-      const suggestions = getPlacementSuggestions(bounds, refined, raw.width, raw.height);
-      this.callbacks.onSubjectUpdate?.(bounds, suggestions);
+      const now = performance.now();
+      if (now - this.lastSubjectEmitMs >= 200 || !this.playback.getState().isPlaying) {
+        this.lastSubjectEmitMs = now;
+        const bounds = inspectSubjectBounds(refined, raw.width, raw.height);
+        const suggestions = getPlacementSuggestions(bounds, refined, raw.width, raw.height);
+        this.callbacks.onSubjectUpdate?.(bounds, suggestions);
+      }
 
       this.performance.setBackend(raw.backend);
-      this.performance.recordProcessedFrame(raw.inferenceLatencyMs, packet.timestampMs);
-      this.callbacks.onMetrics?.(this.performance.getMetrics());
+      this.performance.recordProcessedFrame(
+        raw.inferenceLatencyMs,
+        packet.timestampMs,
+        maskRefinementLatencyMs
+      );
+      this.emitMetricsThrottled(!this.playback.getState().isPlaying);
     } catch (err) {
       packet.bitmap.close();
       this.callbacks.onError?.(err instanceof Error ? err.message : String(err));

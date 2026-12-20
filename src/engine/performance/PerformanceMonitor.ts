@@ -10,6 +10,7 @@ export class PerformanceMonitor {
   private renderingBackend: RenderingBackend = 'UNINITIALIZED';
   private workerState: WorkerLifecycleState = 'initializing';
   private latencySamples: number[] = [];
+  private maskLatencySamples: number[] = [];
   private compositingSamples: number[] = [];
   private frameTimestamps: number[] = [];
   private droppedFrames = 0;
@@ -29,7 +30,11 @@ export class PerformanceMonitor {
     this.workerState = workerState;
   }
 
-  public recordProcessedFrame(inferenceLatencyMs: number, sourceTimestampMs: number): void {
+  public recordProcessedFrame(
+    inferenceLatencyMs: number,
+    sourceTimestampMs: number,
+    maskRefinementLatencyMs = 0
+  ): void {
     const now = performance.now();
     this.processedFrames += 1;
     this.lastFrameTimestampMs = sourceTimestampMs;
@@ -39,11 +44,13 @@ export class PerformanceMonitor {
       this.latencySamples.shift();
     }
 
-    this.frameTimestamps.push(now);
-    const cutoff = now - 1000;
-    while (this.frameTimestamps.length > 0 && this.frameTimestamps[0] < cutoff) {
-      this.frameTimestamps.shift();
+    this.maskLatencySamples.push(maskRefinementLatencyMs);
+    if (this.maskLatencySamples.length > this.maxSamples) {
+      this.maskLatencySamples.shift();
     }
+
+    this.frameTimestamps.push(now);
+    this.pruneTimestamps(now);
   }
 
   public recordCompositingLatency(latencyMs: number): void {
@@ -58,22 +65,19 @@ export class PerformanceMonitor {
   }
 
   public getMetrics(): SegmentationMetrics {
-    const avgLatency =
-      this.latencySamples.length > 0
-        ? this.latencySamples.reduce((a, b) => a + b, 0) / this.latencySamples.length
-        : 0;
+    const now = performance.now();
+    this.pruneTimestamps(now);
 
-    const avgCompositing =
-      this.compositingSamples.length > 0
-        ? this.compositingSamples.reduce((a, b) => a + b, 0) / this.compositingSamples.length
-        : 0;
+    const avg = (arr: number[]) =>
+      arr.length > 0 ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : 0;
 
     return {
       backend: this.backend,
       renderingBackend: this.renderingBackend,
       workerState: this.workerState,
-      inferenceLatencyMs: Math.round(avgLatency * 10) / 10,
-      compositingLatencyMs: Math.round(avgCompositing * 10) / 10,
+      inferenceLatencyMs: avg(this.latencySamples),
+      maskRefinementLatencyMs: avg(this.maskLatencySamples),
+      compositingLatencyMs: avg(this.compositingSamples),
       processingFps: this.frameTimestamps.length,
       droppedFrames: this.droppedFrames,
       processedFrames: this.processedFrames,
@@ -83,10 +87,18 @@ export class PerformanceMonitor {
 
   public reset(): void {
     this.latencySamples = [];
+    this.maskLatencySamples = [];
     this.compositingSamples = [];
     this.frameTimestamps = [];
     this.droppedFrames = 0;
     this.processedFrames = 0;
     this.lastFrameTimestampMs = 0;
+  }
+
+  private pruneTimestamps(now: number): void {
+    const cutoff = now - 1000;
+    while (this.frameTimestamps.length > 0 && this.frameTimestamps[0] < cutoff) {
+      this.frameTimestamps.shift();
+    }
   }
 }

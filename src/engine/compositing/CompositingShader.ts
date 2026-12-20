@@ -10,9 +10,11 @@ void main() {
 `;
 
 /**
- * Hardware-accelerated alpha compositing shader.
- * Output = foreground * alpha + base * (1 - alpha)
- * where base = original video with typography rendered over it.
+ * Hardware-accelerated straight-alpha compositing shader.
+ * Matches Canvas 2D Porter-Duff source-over semantics:
+ *   fgAlpha = maskAlpha * u_foregroundOpacity
+ *   outAlpha = fgAlpha + baseColor.a * (1 - fgAlpha)
+ *   outRGB   = (videoColor.rgb * fgAlpha + baseColor.rgb * baseColor.a * (1 - fgAlpha)) / max(outAlpha, 1e-5)
  */
 export const BILLBOARD_FRAGMENT_SHADER = `#version 300 es
 precision mediump float;
@@ -33,7 +35,13 @@ void main() {
     return;
   }
   vec4 videoColor = texture(u_videoTex, v_texCoord);
-  float maskAlpha = texture(u_maskTex, v_texCoord).r * u_foregroundOpacity;
-  outColor = vec4(mix(baseColor.rgb, videoColor.rgb, maskAlpha), 1.0);
+  float fgAlpha = texture(u_maskTex, v_texCoord).r * u_foregroundOpacity * videoColor.a;
+  float outAlpha = fgAlpha + baseColor.a * (1.0 - fgAlpha);
+  if (outAlpha <= 1e-5) {
+    outColor = vec4(0.0);
+    return;
+  }
+  vec3 rgb = (videoColor.rgb * fgAlpha + baseColor.rgb * baseColor.a * (1.0 - fgAlpha)) / outAlpha;
+  outColor = vec4(rgb, outAlpha);
 }
 `;

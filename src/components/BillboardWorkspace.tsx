@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_MASK_REFINEMENT,
   SUPPORTED_FONTS,
+  SUPPORTED_FONT_WEIGHTS,
   type BillboardConfig,
   type InferenceBackend,
   type MaskRefinementConfig,
@@ -19,6 +20,8 @@ import {
   type PlaybackState,
   type PreviewQuality,
   type SegmentationMetrics,
+  type TextAlignment,
+  type TextCase,
   type TextLayerConfig,
   type VideoMetadata,
   type WorkerLifecycleState,
@@ -71,12 +74,15 @@ export default function BillboardWorkspace() {
     renderingBackend: 'UNINITIALIZED',
     workerState: 'initializing',
     inferenceLatencyMs: 0,
+    maskRefinementLatencyMs: 0,
     compositingLatencyMs: 0,
     processingFps: 0,
     droppedFrames: 0,
     processedFrames: 0,
     lastFrameTimestampMs: 0,
   });
+  const [hexDraft, setHexDraft] = useState('#D4F94B');
+  const isDraggingTextRef = useRef(false);
 
   const textLayer = useMemo<TextLayerConfig | undefined>(() => {
     return billboardConfig.layers.find(
@@ -234,7 +240,7 @@ export default function BillboardWorkspace() {
             {metrics.processingFps} FPS
           </span>
           <span data-testid="latency-badge" className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800">
-            Seg {metrics.inferenceLatencyMs.toFixed(1)}ms / Comp {metrics.compositingLatencyMs.toFixed(1)}ms
+            Seg {metrics.inferenceLatencyMs.toFixed(1)}ms / Mask {metrics.maskRefinementLatencyMs.toFixed(1)}ms / Comp {metrics.compositingLatencyMs.toFixed(1)}ms
           </span>
         </div>
       </header>
@@ -400,7 +406,25 @@ export default function BillboardWorkspace() {
               <canvas
                 ref={compositeCanvasRef}
                 data-testid="composite-canvas"
-                className="max-h-[460px] max-w-full object-contain"
+                className="max-h-[460px] max-w-full object-contain cursor-move touch-none"
+                onPointerDown={(e) => {
+                  isDraggingTextRef.current = true;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                  updateText({ position: { x, y } });
+                }}
+                onPointerMove={(e) => {
+                  if (!isDraggingTextRef.current) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                  updateText({ position: { x, y } });
+                }}
+                onPointerUp={() => {
+                  isDraggingTextRef.current = false;
+                }}
               />
             </div>
           </div>
@@ -471,22 +495,30 @@ export default function BillboardWorkspace() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <label className="sm:col-span-2 flex flex-col gap-1 text-xs">
-                  <span className="text-zinc-400">Text Content</span>
-                  <input
-                    type="text"
+                  <span className="text-zinc-400">Text Content (Multiline)</span>
+                  <textarea
+                    rows={2}
                     value={textLayer.content}
                     onChange={(e) => updateText({ content: e.target.value })}
-                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100 resize-none"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="text-zinc-400">Font Family</span>
                   <select
+                    data-testid="font-select"
                     value={textLayer.fontFamily}
-                    onChange={(e) => updateText({ fontFamily: e.target.value })}
+                    onChange={(e) => {
+                      const fontFamily = e.target.value;
+                      const weights = SUPPORTED_FONT_WEIGHTS[fontFamily] ?? [400];
+                      const nextWeight = weights.includes(textLayer.fontWeight)
+                        ? textLayer.fontWeight
+                        : weights[0];
+                      updateText({ fontFamily, fontWeight: nextWeight });
+                    }}
                     className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
                   >
                     {SUPPORTED_FONTS.map((f) => (
@@ -496,18 +528,51 @@ export default function BillboardWorkspace() {
                     ))}
                   </select>
                 </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-zinc-400">Weight</span>
+                  <select
+                    value={textLayer.fontWeight}
+                    onChange={(e) => updateText({ fontWeight: parseInt(e.target.value, 10) })}
+                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    {(SUPPORTED_FONT_WEIGHTS[textLayer.fontFamily] ?? [400]).map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <label className="flex flex-col gap-1">
-                  <span className="text-zinc-400">Colour ({textLayer.color})</span>
-                  <input
-                    type="color"
-                    value={textLayer.color}
-                    onChange={(e) => updateText({ color: e.target.value })}
-                    className="h-8 w-full rounded bg-zinc-950 border border-zinc-700"
-                  />
-                </label>
+                <div className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Colour</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={textLayer.color}
+                      onChange={(e) => {
+                        setHexDraft(e.target.value);
+                        updateText({ color: e.target.value });
+                      }}
+                      className="h-8 w-10 rounded bg-zinc-950 border border-zinc-700"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Custom HEX colour"
+                      value={hexDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setHexDraft(val);
+                        if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val)) {
+                          updateText({ color: val });
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 font-mono text-zinc-100"
+                    />
+                  </div>
+                </div>
 
                 <label className="flex flex-col gap-1">
                   <span className="text-zinc-400">
@@ -599,7 +664,7 @@ export default function BillboardWorkspace() {
                   />
                 </label>
 
-                <div className="flex items-end gap-2">
+                <div className="flex items-end gap-1.5">
                   {billboardConfig.layers.map((layer) => (
                     <button
                       key={layer.id}
@@ -618,6 +683,70 @@ export default function BillboardWorkspace() {
                       {layer.type}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Tracking ({textLayer.letterSpacing.toFixed(2)})</span>
+                  <input
+                    type="range"
+                    min={-0.1}
+                    max={0.4}
+                    step={0.01}
+                    value={textLayer.letterSpacing}
+                    onChange={(e) => updateText({ letterSpacing: parseFloat(e.target.value) })}
+                    className="accent-zinc-200"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Line H ({textLayer.lineHeight.toFixed(2)})</span>
+                  <input
+                    type="range"
+                    min={0.7}
+                    max={2.0}
+                    step={0.05}
+                    value={textLayer.lineHeight}
+                    onChange={(e) => updateText({ lineHeight: parseFloat(e.target.value) })}
+                    className="accent-zinc-200"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Align</span>
+                  <select
+                    value={textLayer.alignment}
+                    onChange={(e) => updateText({ alignment: e.target.value as TextAlignment })}
+                    className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Case</span>
+                  <select
+                    value={textLayer.textCase}
+                    onChange={(e) => updateText({ textCase: e.target.value as TextCase })}
+                    className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    <option value="none">As Typed</option>
+                    <option value="uppercase">UPPERCASE</option>
+                    <option value="lowercase">lowercase</option>
+                  </select>
+                </label>
+
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => updateText({ scale: 1, rotation: 0, position: { x: 0.5, y: 0.3 }, fontSize: 0.14 })}
+                    className="w-full px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+                  >
+                    Fit to Frame
+                  </button>
                 </div>
               </div>
 
@@ -721,6 +850,36 @@ export default function BillboardWorkspace() {
                 step={0.05}
                 value={maskConfig.temporalSmoothing}
                 onChange={(e) => updateMaskField('temporalSmoothing', parseFloat(e.target.value))}
+                className="accent-zinc-200"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <div className="flex justify-between text-zinc-400">
+                <span>Morphology (Erode/Dilate)</span>
+                <span className="font-mono">{maskConfig.morphologyRadius}px</span>
+              </div>
+              <input
+                type="range"
+                min={-4}
+                max={4}
+                step={1}
+                value={maskConfig.morphologyRadius}
+                onChange={(e) => updateMaskField('morphologyRadius', parseInt(e.target.value, 10))}
+                className="accent-zinc-200"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <div className="flex justify-between text-zinc-400">
+                <span>Softness</span>
+                <span className="font-mono">{maskConfig.softness.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0.01}
+                max={0.5}
+                step={0.01}
+                value={maskConfig.softness}
+                onChange={(e) => updateMaskField('softness', parseFloat(e.target.value))}
                 className="accent-zinc-200"
               />
             </label>

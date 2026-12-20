@@ -1,5 +1,6 @@
 import type { TextLayerConfig } from '@/types/billboard';
 import { hexToRgb } from '@/engine/colour/ColourUtils';
+import { evaluateAnimationState } from '@/engine/animation/AnimationEngine';
 
 function applyColorOpacity(color: string, opacity: number): string {
   const alpha = Math.max(0, Math.min(1, opacity));
@@ -79,26 +80,65 @@ export class TextRenderer {
     ctx: CanvasRenderingContext2D,
     layer: TextLayerConfig,
     frameWidth: number,
-    frameHeight: number
+    frameHeight: number,
+    currentTimeSec = 0
   ): void {
     if (!layer.visible || !layer.content || layer.opacity <= 0) {
       return;
     }
 
-    const formatted = formatTextContent(layer.content, layer.textCase);
+    const anim = evaluateAnimationState(layer.animation, currentTimeSec);
+    const effectiveOpacity = Math.max(0, Math.min(1, layer.opacity * anim.opacity));
+    if (effectiveOpacity <= 0.001) {
+      return;
+    }
+
+    let formatted = formatTextContent(layer.content, layer.textCase);
+    if (anim.visibleRatio < 0.999) {
+      const charCount = Math.ceil(formatted.length * anim.visibleRatio);
+      formatted = formatted.slice(0, charCount);
+      if (!formatted) return;
+    }
     const lines = formatted.split('\n');
     const fontSizePx = Math.max(8, layer.fontSize * frameHeight);
     const lineHeightPx = fontSizePx * layer.lineHeight;
-    const letterSpacingPx = layer.letterSpacing * fontSizePx;
+    const letterSpacingPx = (layer.letterSpacing + anim.letterSpacingDelta) * fontSizePx;
 
-    const x = layer.position.x * frameWidth;
-    const y = layer.position.y * frameHeight;
+    const x = (layer.position.x + anim.offsetXRatio) * frameWidth;
+    const y = (layer.position.y + anim.offsetYRatio) * frameHeight;
 
     ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+    if (anim.clipMode !== 'none' && anim.clipProgress < 0.999) {
+      const cp = Math.max(0, Math.min(1, anim.clipProgress));
+      ctx.beginPath();
+      if (anim.clipMode === 'horizontal') {
+        ctx.rect(0, 0, frameWidth * cp, frameHeight);
+      } else if (anim.clipMode === 'vertical') {
+        ctx.rect(0, frameHeight * (1 - cp), frameWidth, frameHeight * cp);
+      } else if (anim.clipMode === 'center') {
+        const hw = frameWidth * cp * 0.5;
+        ctx.rect(frameWidth * 0.5 - hw, 0, hw * 2, frameHeight);
+      } else {
+        ctx.moveTo(0, 0);
+        ctx.lineTo(frameWidth * cp * 1.4, 0);
+        ctx.lineTo(frameWidth * cp * 0.6, frameHeight);
+        ctx.lineTo(0, frameHeight);
+        ctx.closePath();
+      }
+      ctx.clip();
+    }
+
+    if (anim.blurPx > 0.1 && 'filter' in ctx) {
+      ctx.filter = `blur(${anim.blurPx.toFixed(1)}px)`;
+    }
+
+    ctx.globalAlpha = effectiveOpacity;
     ctx.translate(x, y);
-    ctx.rotate((layer.rotation * Math.PI) / 180);
-    ctx.scale(layer.scale, layer.scale);
+    ctx.rotate(((layer.rotation + anim.rotationDeg) * Math.PI) / 180);
+    if (Math.abs(anim.skewXDeg) > 0.1) {
+      ctx.transform(1, 0, Math.tan((anim.skewXDeg * Math.PI) / 180), 1, 0, 0);
+    }
+    ctx.scale(layer.scale * anim.scaleX, layer.scale * anim.scaleY);
 
     ctx.font = `${layer.fontWeight} ${fontSizePx}px "${layer.fontFamily}", sans-serif`;
     ctx.textAlign = layer.alignment;
@@ -174,12 +214,17 @@ export class TextRenderer {
     layer: TextLayerConfig,
     frameWidth: number,
     frameHeight: number,
-    onFontLoaded?: () => void
+    onFontLoaded?: () => void,
+    currentTimeSec = 0
   ): HTMLCanvasElement {
     this.ensureFontLoaded(layer.fontFamily, layer.fontWeight, onFontLoaded);
 
+    const animTimeKey = layer.animation?.enabled ? Math.round(currentTimeSec * 60) : -1;
+
     const key = JSON.stringify({
       fv: this.fontVersion,
+      at: animTimeKey,
+      anim: layer.animation?.enabled ? layer.animation : null,
       w: frameWidth,
       h: frameHeight,
       content: layer.content,
@@ -228,7 +273,7 @@ export class TextRenderer {
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.clearRect(0, 0, frameWidth, frameHeight);
-      this.renderToContext(ctx, layer, frameWidth, frameHeight);
+      this.renderToContext(ctx, layer, frameWidth, frameHeight, currentTimeSec);
     }
 
     this.cache.set(layer.id, { key, canvas });

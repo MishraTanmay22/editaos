@@ -258,6 +258,7 @@ export class BillboardPipeline {
       maskWidth: this.lastPair.maskWidth,
       maskHeight: this.lastPair.maskHeight,
       config: this.billboardConfig,
+      timestampSec: this.lastPair.timestampMs / 1000,
       onFontLoaded: () => {
         this.rerenderLastPair();
       },

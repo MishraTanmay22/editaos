@@ -20,6 +20,7 @@ export interface CompositeFrameInput {
   maskWidth: number;
   maskHeight: number;
   config: BillboardConfig;
+  timestampSec?: number;
   onFontLoaded?: () => void;
 }
 
@@ -120,7 +121,8 @@ export class BillboardCompositor {
         textLayer,
         width,
         height,
-        input.onFontLoaded
+        input.onFontLoaded,
+        input.timestampSec ?? 0
       );
       baseCtx.drawImage(cached, 0, 0);
     }
@@ -164,7 +166,8 @@ export class BillboardCompositor {
         height,
         fgLayer?.opacity ?? 1,
         frontTexts,
-        input.onFontLoaded
+        input.onFontLoaded,
+        input.timestampSec ?? 0
       );
     }
 
@@ -233,7 +236,8 @@ export class BillboardCompositor {
     height: number,
     fgOpacity: number,
     frontTexts: TextLayerConfig[],
-    onFontLoaded?: () => void
+    onFontLoaded?: () => void,
+    timestampSec = 0
   ): void {
     const ctx = targetCanvas.getContext('2d');
     if (!ctx) return;
@@ -272,7 +276,8 @@ export class BillboardCompositor {
         textLayer,
         width,
         height,
-        onFontLoaded
+        onFontLoaded,
+        timestampSec
       );
       ctx.drawImage(cached, 0, 0);
     }

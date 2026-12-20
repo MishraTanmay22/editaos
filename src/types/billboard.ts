@@ -5,6 +5,7 @@ import type {
   TextShadowConfig,
   TypographyRole,
 } from './phase3';
+import type { AnimationConfig } from './phase4';
 
 export type InferenceBackend = 'GPU' | 'CPU' | 'UNINITIALIZED';
 export type RenderingBackend = 'WEBGL2' | 'CANVAS2D' | 'UNINITIALIZED';
@@ -172,6 +173,8 @@ export interface TextLayerConfig extends BaseLayerConfig {
   outline?: TextOutlineConfig;
   shadow?: TextShadowConfig;
   extrusion?: TextExtrusionConfig;
+  // Phase 4 optional timestamp-driven animation
+  animation?: AnimationConfig;
 }
 
 export type BillboardLayer = VideoLayerConfig | TextLayerConfig | ForegroundLayerConfig;

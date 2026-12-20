@@ -19,6 +19,16 @@ import type {
   TextCase,
   TextLayerConfig,
 } from '@/types/billboard';
+import {
+  ANIMATION_PRESETS,
+  createDefaultAnimationConfig,
+} from '@/engine/animation/AnimationPresets';
+import type {
+  AnimationDirection,
+  AnimationPresetId,
+  AnimationScope,
+  EasingType,
+} from '@/types/phase4';
 import type {
   ColourHarmony,
   ExtractedVideoColours,
@@ -27,7 +37,7 @@ import type {
   StylePresetCategory,
 } from '@/types/phase3';
 
-type EditorTab = 'typography' | 'colours' | 'styles' | 'layers';
+type EditorTab = 'typography' | 'animation' | 'colours' | 'styles' | 'layers';
 
 const LOCK_LABELS: Array<{ key: PropertyLockKey; label: string }> = [
   { key: 'fontFamily', label: 'Font' },
@@ -185,7 +195,7 @@ export default function Phase3Controls({
       {/* Header + Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
         <div className="flex items-center gap-1.5 text-xs">
-          {(['typography', 'colours', 'styles', 'layers'] as EditorTab[]).map((t) => (
+          {(['typography', 'animation', 'colours', 'styles', 'layers'] as EditorTab[]).map((t) => (
             <button
               key={t}
               type="button"
@@ -454,6 +464,127 @@ export default function Phase3Controls({
           </div>
         </div>
       )}
+
+      {/* ANIMATION TAB (Phase 4 — 30 deterministic presets) */}
+      {tab === 'animation' && (() => {
+        const anim = activeLayer.animation ?? createDefaultAnimationConfig('smooth-fade', 0);
+        const updateAnim = (patch: Partial<typeof anim>) =>
+          onUpdateLayer({ animation: { ...anim, ...patch } });
+        return (
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="toggle-animation-btn"
+                onClick={() => updateAnim({ enabled: !anim.enabled })}
+                className={`px-2.5 py-1 rounded border font-medium ${
+                  anim.enabled
+                    ? 'border-emerald-600 bg-emerald-950/60 text-emerald-300'
+                    : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                }`}
+              >
+                {anim.enabled ? 'Animation: ON' : 'Animation: OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateLayer({ animation: createDefaultAnimationConfig('smooth-fade', 0) })}
+                className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
+              >
+                Reset Anim
+              </button>
+              <span className="text-[11px] text-zinc-500 ml-auto">
+                {ANIMATION_PRESETS.length} deterministic presets
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Preset</span>
+                <select
+                  data-testid="animation-preset-select"
+                  value={anim.presetId}
+                  onChange={(e) => {
+                    const presetId = e.target.value as AnimationPresetId;
+                    const preset = ANIMATION_PRESETS.find((p) => p.id === presetId);
+                    updateAnim({
+                      enabled: true,
+                      presetId,
+                      durationSec: preset?.defaultDurationSec ?? anim.durationSec,
+                      easing: preset?.defaultEasing ?? anim.easing,
+                      scope: preset?.defaultScope ?? anim.scope,
+                      direction: preset?.defaultDirection ?? anim.direction,
+                      staggerSec: preset?.defaultStaggerSec ?? anim.staggerSec,
+                    });
+                  }}
+                  className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                >
+                  {ANIMATION_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.category})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Easing</span>
+                <select
+                  value={anim.easing}
+                  onChange={(e) => updateAnim({ easing: e.target.value as EasingType })}
+                  className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                >
+                  {(['linear','ease-in','ease-out','ease-in-out','overshoot','elastic','bounce','spring','cubic-bezier'] as EasingType[]).map((es) => (
+                    <option key={es} value={es}>{es}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Direction / Scope</span>
+                <div className="flex gap-1.5">
+                  <select
+                    value={anim.direction}
+                    onChange={(e) => updateAnim({ direction: e.target.value as AnimationDirection })}
+                    className="flex-1 px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    {(['up','down','left','right','center'] as AnimationDirection[]).map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={anim.scope}
+                    onChange={(e) => updateAnim({ scope: e.target.value as AnimationScope })}
+                    className="flex-1 px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    {(['block','line','word','char'] as AnimationScope[]).map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Duration ({anim.durationSec.toFixed(2)}s)</span>
+                <input type="range" min={0.1} max={3} step={0.05} value={anim.durationSec} onChange={(e) => updateAnim({ durationSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Start ({anim.startTimeSec.toFixed(1)}s)</span>
+                <input type="range" min={0} max={30} step={0.1} value={anim.startTimeSec} onChange={(e) => updateAnim({ startTimeSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Delay ({anim.delaySec.toFixed(2)}s)</span>
+                <input type="range" min={0} max={5} step={0.05} value={anim.delaySec} onChange={(e) => updateAnim({ delaySec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Intensity ({anim.intensity.toFixed(2)}×)</span>
+                <input type="range" min={0.2} max={2.0} step={0.05} value={anim.intensity} onChange={(e) => updateAnim({ intensity: parseFloat(e.target.value) })} className="accent-zinc-200" />
+              </label>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* COLOURS TAB */}
       {tab === 'colours' && (

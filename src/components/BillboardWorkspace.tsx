@@ -203,9 +203,9 @@ export default function BillboardWorkspace() {
       <header className="border-b border-zinc-800 px-6 py-3 flex flex-wrap items-center justify-between gap-4 bg-zinc-900/60">
         <div className="flex items-center gap-3">
           <span className="text-sm font-semibold tracking-wide uppercase text-zinc-100">
-            Billboard — Phase 3
+            Reelic — Billboard (Phase 4)
           </span>
-          <span className="text-xs text-zinc-400">Dynamic Typography &amp; Colour Intelligence</span>
+          <span className="text-xs text-zinc-400">Animation, Typography &amp; Local Compositing</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-mono">

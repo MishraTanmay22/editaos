@@ -140,7 +140,9 @@ export class MediaPipeSegmenter implements SegmentationEngine {
   private toSegmenterInput(
     frame: ImageBitmap | HTMLVideoElement
   ): ImageBitmap | HTMLVideoElement | OffscreenCanvas | ImageData {
+    // Only read back to ImageData on CPU backend; on GPU keep ImageBitmap/video directly to avoid readback stalls
     if (
+      this.backend === 'CPU' &&
       typeof OffscreenCanvas !== 'undefined' &&
       typeof ImageBitmap !== 'undefined' &&
       frame instanceof ImageBitmap

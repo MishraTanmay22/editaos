@@ -62,6 +62,7 @@ export class BillboardPipeline {
   private workerState: WorkerLifecycleState = 'initializing';
   private recoveryAttempts = 0;
   private isWorkerBusy = false;
+  private lastProcessedGenerationId = -1;
   private pendingPacket: FramePacket | null = null;
   private inFlightBitmaps = new Map<number, ImageBitmap>();
   private lastPair: CachedCompositePair | null = null;
@@ -333,11 +334,13 @@ export class BillboardPipeline {
 
   private handleFatalWorkerFailure(reason: string): void {
     this.terminateWorker();
+    this.segmenter?.dispose();
+    this.segmenter = null;
     this.callbacks.onError?.(reason);
 
     if (this.recoveryAttempts < MAX_WORKER_RECOVERY_ATTEMPTS && !this.disposed) {
       this.recoveryAttempts += 1;
-      this.spawnWorker();
+      void this.initMainThreadSegmenter();
     } else {
       this.setWorkerState('failed');
     }
@@ -379,6 +382,11 @@ export class BillboardPipeline {
 
     this.isWorkerBusy = true;
     try {
+      // Reset temporal mask history whenever generation advances (seek / restart / video replace)
+      if (packet.generationId > this.lastProcessedGenerationId) {
+        this.lastProcessedGenerationId = packet.generationId;
+        this.maskProcessor.reset();
+      }
       const raw = seg.segmentFrame(packet.bitmap, packet.timestampMs);
       if (!raw) {
         packet.bitmap.close();

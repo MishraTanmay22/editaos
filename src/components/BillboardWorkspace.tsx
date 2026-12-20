@@ -112,14 +112,14 @@ export default function BillboardWorkspace() {
       pipeline.attachElements(
         video,
         compositeCanvas,
-        showDebugPreviews ? maskCanvasRef.current : null,
-        showDebugPreviews ? foregroundCanvasRef.current : null
+        maskCanvasRef.current,
+        foregroundCanvasRef.current
       );
       return () => {
         pipeline.detachElements();
       };
     }
-  }, [videoMeta, showDebugPreviews]);
+  }, [videoMeta]);
 
   useEffect(() => {
     pipelineRef.current?.setDebugCanvases(
@@ -352,6 +352,9 @@ export default function BillboardWorkspace() {
                   src={videoMeta.objectUrl}
                   playsInline
                   onLoadedData={() => {
+                    void pipelineRef.current?.processCurrentFrame();
+                  }}
+                  onSeeked={() => {
                     void pipelineRef.current?.processCurrentFrame();
                   }}
                   className="max-h-[460px] max-w-full object-contain"

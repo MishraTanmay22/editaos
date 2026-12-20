@@ -4,6 +4,8 @@ import { FrameProvider } from './video/FrameProvider';
 import { ForegroundExtractor } from './compositing/ForegroundExtractor';
 import { BillboardCompositor } from './compositing/BillboardCompositor';
 import { PerformanceMonitor } from './performance/PerformanceMonitor';
+import { MediaPipeSegmenter } from './segmentation/MediaPipeSegmenter';
+import { MaskProcessor } from './segmentation/MaskProcessor';
 import { createDefaultBillboardConfig } from './billboard/BillboardConfig';
 import { inspectSubjectBounds } from './geometry/SubjectBounds';
 import { getPlacementSuggestions } from './geometry/PlacementEngine';
@@ -51,6 +53,8 @@ export class BillboardPipeline {
   public readonly performance = new PerformanceMonitor();
   private readonly extractor = new ForegroundExtractor();
   private readonly compositor = new BillboardCompositor();
+  private segmenter: MediaPipeSegmenter | null = null;
+  private readonly maskProcessor = new MaskProcessor();
   private frameProvider: FrameProvider;
 
   private worker: Worker | null = null;
@@ -82,15 +86,43 @@ export class BillboardPipeline {
 
   public async init(): Promise<void> {
     if (typeof window === 'undefined' || this.disposed) return;
-    if (this.worker) return;
-    this.spawnWorker();
+    if (this.segmenter) return;
+    await this.initMainThreadSegmenter();
   }
 
   public retryWorker(): void {
     if (this.disposed) return;
     this.recoveryAttempts = 0;
     this.terminateWorker();
-    this.spawnWorker();
+    void this.initMainThreadSegmenter();
+  }
+
+  private async initMainThreadSegmenter(): Promise<void> {
+    this.setWorkerState(this.recoveryAttempts > 0 ? 'recovering' : 'initializing');
+    try {
+      this.segmenter?.dispose();
+      const seg = new MediaPipeSegmenter({
+        wasmBasePath: '/mediapipe/wasm',
+        modelAssetPath: '/models/selfie_segmenter.tflite',
+        preferredDelegate: 'GPU',
+      });
+      const backend = await seg.init();
+      if (this.disposed) {
+        seg.dispose();
+        return;
+      }
+      this.segmenter = seg;
+      this.recoveryAttempts = 0;
+      this.performance.setBackend(backend);
+      this.setWorkerState('ready');
+      this.callbacks.onBackendReady?.(backend, seg.getLabels());
+      this.callbacks.onMetrics?.(this.performance.getMetrics());
+      void this.processCurrentFrame();
+    } catch (err) {
+      this.handleFatalWorkerFailure(
+        err instanceof Error ? err.message : 'Failed to initialize MediaPipe segmenter'
+      );
+    }
   }
 
   public attachElements(
@@ -200,6 +232,7 @@ export class BillboardPipeline {
     const genId = this.playback.bumpGeneration();
     this.frameProvider.reset();
     this.performance.reset();
+    this.maskProcessor.reset();
     this.clearCachedPair();
 
     if (this.pendingPacket) {
@@ -233,6 +266,8 @@ export class BillboardPipeline {
     this.videoSource.dispose();
     this.extractor.dispose();
     this.compositor.dispose();
+    this.segmenter?.dispose();
+    this.segmenter = null;
     this.terminateWorker();
     this.setWorkerState('disposed');
   }
@@ -309,6 +344,11 @@ export class BillboardPipeline {
   }
 
   private enqueueFrame(packet: FramePacket): void {
+    if (this.segmenter && this.workerState === 'ready') {
+      void this.processPacketOnMainThread(packet);
+      return;
+    }
+
     if (!this.worker || (this.workerState !== 'ready' && this.workerState !== 'processing')) {
       packet.bitmap.close();
       return;
@@ -324,6 +364,75 @@ export class BillboardPipeline {
     }
 
     void this.dispatchToWorker(packet);
+  }
+
+  private processPacketOnMainThread(packet: FramePacket): void {
+    const seg = this.segmenter;
+    if (!seg || this.isWorkerBusy) {
+      packet.bitmap.close();
+      return;
+    }
+    if (packet.generationId < this.playback.getGenerationId()) {
+      packet.bitmap.close();
+      return;
+    }
+
+    this.isWorkerBusy = true;
+    try {
+      const raw = seg.segmentFrame(packet.bitmap, packet.timestampMs);
+      if (!raw) {
+        packet.bitmap.close();
+        return;
+      }
+
+      const refined = this.maskProcessor.process(
+        raw.confidence,
+        raw.width,
+        raw.height,
+        this.maskConfig
+      );
+
+      this.clearCachedPair();
+      this.lastPair = {
+        frameId: packet.frameId,
+        generationId: packet.generationId,
+        timestampMs: packet.timestampMs,
+        sourceBitmap: packet.bitmap,
+        sourceWidth: packet.bitmap.width,
+        sourceHeight: packet.bitmap.height,
+        maskData: refined,
+        maskWidth: raw.width,
+        maskHeight: raw.height,
+      };
+
+      this.rerenderLastPair();
+
+      if (this.maskCanvas) {
+        this.extractor.renderMaskPreview(this.maskCanvas, refined, raw.width, raw.height);
+      }
+      if (this.foregroundCanvas) {
+        this.extractor.renderIsolatedForeground(
+          this.foregroundCanvas,
+          packet.bitmap,
+          refined,
+          raw.width,
+          raw.height
+        );
+      }
+
+      const bounds = inspectSubjectBounds(refined, raw.width, raw.height);
+      const suggestions = getPlacementSuggestions(bounds, refined, raw.width, raw.height);
+      this.callbacks.onSubjectUpdate?.(bounds, suggestions);
+
+      this.performance.setBackend(raw.backend);
+      this.performance.recordProcessedFrame(raw.inferenceLatencyMs, packet.timestampMs);
+      this.callbacks.onMetrics?.(this.performance.getMetrics());
+    } catch (err) {
+      packet.bitmap.close();
+      this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.isWorkerBusy = false;
+    }
   }
 
   private async dispatchToWorker(packet: FramePacket): Promise<void> {

@@ -94,6 +94,9 @@ export class MaskProcessor {
         this.previousHeight = height;
       }
       this.previousAlpha.set(alpha);
+    } else if (this.previousAlpha !== null) {
+      // Clear stale history when temporal smoothing is disabled so re-enabling starts fresh
+      this.reset();
     }
 
     // 5. Convert to Uint8ClampedArray [0..255]

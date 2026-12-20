@@ -204,6 +204,19 @@ export const SUPPORTED_FONT_WEIGHTS: Record<string, readonly number[]> = {
   Inter: [400, 600, 700, 800, 900],
   Montserrat: [400, 600, 700, 800, 900],
   'Barlow Condensed': [400, 600, 700, 800, 900],
+  Teko: [400, 700],
+  'League Spartan': [400, 700],
+  'Big Shoulders Display': [400, 700],
+  'Space Grotesk': [400, 700],
+  Sora: [400, 700],
+  Outfit: [400, 700],
+  Poppins: [400, 700],
+  'DM Sans': [400, 700],
+  'Playfair Display': [400, 700],
+  'Bodoni Moda': [400, 700],
+  'Instrument Serif': [400],
+  'JetBrains Mono': [400, 700],
+  Staatliches: [400],
 };
 
 export const DEFAULT_MASK_REFINEMENT: MaskRefinementConfig = {

@@ -13,15 +13,28 @@ describe('StylePresetRegistry & StyleVariationEngine', () => {
     expect(STYLE_PRESETS.length).toBeGreaterThanOrEqual(30);
   });
 
-  it('respects property locks when applying presets', () => {
+  it('respects property locks including gradient preservation when color is locked', () => {
     const cfg = createDefaultBillboardConfig();
-    const layer = cfg.layers.find((l) => l.id === DEFAULT_TEXT_LAYER_ID) as TextLayerConfig;
+    const layer: TextLayerConfig = {
+      ...(cfg.layers.find((l) => l.id === DEFAULT_TEXT_LAYER_ID) as TextLayerConfig),
+      fillMode: 'gradient',
+      gradient: {
+        type: 'linear',
+        angleDeg: 90,
+        stops: [
+          { color: '#FF0000', position: 0 },
+          { color: '#0000FF', position: 1 },
+        ],
+      },
+    };
     const locks = new Set<PropertyLockKey>(['fontFamily', 'color']);
-    const preset = STYLE_PRESETS.find((p) => p.fontFamily !== layer.fontFamily)!;
+    const preset = STYLE_PRESETS.find((p) => p.fontFamily !== layer.fontFamily && p.fillMode === 'solid')!;
 
     const updated = applyPresetToLayer(layer, preset, locks);
     expect(updated.fontFamily).toBe(layer.fontFamily);
     expect(updated.color).toBe(layer.color);
+    expect(updated.fillMode).toBe('gradient');
+    expect(updated.gradient).toEqual(layer.gradient);
   });
 
   it('generates deterministic, category-diverse style variations', () => {

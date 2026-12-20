@@ -46,6 +46,16 @@ describe('Colour Engine', () => {
     expect(uniquePrimaries.size).toBeGreaterThan(10);
   });
 
+  it('verifies 10,000+ distinct valid palette combinations lazily', () => {
+    const signatures = new Set<string>();
+    for (let i = 0; i < 10500; i++) {
+      const harmony = COLOUR_HARMONIES[i % COLOUR_HARMONIES.length];
+      const pal = generatePalette({ seed: i * 17 + 3, harmony, backgroundHex: '#101014' });
+      signatures.add(`${pal.harmony}|${pal.primary}|${pal.secondary}|${pal.accent}`);
+    }
+    expect(signatures.size).toBeGreaterThanOrEqual(10000);
+  });
+
   it('ignores foreground speaker pixels during background extraction', () => {
     // 4x2 image: left half dark blue background (#0000FF), right half bright red speaker (#FF0000)
     const pixels = new Uint8ClampedArray([

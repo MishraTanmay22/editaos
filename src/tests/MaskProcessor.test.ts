@@ -44,6 +44,14 @@ describe('MaskProcessor', () => {
     processor.reset();
     const frame3 = processor.process(new Float32Array([0, 0, 0, 0]), 2, 2, config);
     expect(frame3[0]).toBe(0);
+
+    // Disabling temporal smoothing must clear history so re-enabling starts fresh
+    processor.reset();
+    const frame4 = processor.process(new Float32Array([1, 1, 1, 1]), 2, 2, config);
+    expect(frame4[0]).toBe(255);
+    processor.process(new Float32Array([1, 1, 1, 1]), 2, 2, { ...config, temporalSmoothing: 0 });
+    const frameAfterReenable = processor.process(new Float32Array([0, 0, 0, 0]), 2, 2, config);
+    expect(frameAfterReenable[0]).toBe(0);
   });
 
   it('resizes masks to target dimensions using bilinear interpolation', () => {

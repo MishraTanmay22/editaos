@@ -1,4 +1,20 @@
 import type { TextLayerConfig } from '@/types/billboard';
+import { hexToRgb } from '@/engine/colour/ColourUtils';
+
+function applyColorOpacity(color: string, opacity: number): string {
+  const alpha = Math.max(0, Math.min(1, opacity));
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) {
+    const { r, g, b } = hexToRgb(trimmed);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  const rgbaMatch = trimmed.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgbaMatch) {
+    const existingAlpha = rgbaMatch[4] !== undefined ? parseFloat(rgbaMatch[4]) : 1;
+    return `rgba(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]}, ${existingAlpha * alpha})`;
+  }
+  return trimmed;
+}
 
 export function formatTextContent(content: string, textCase: TextLayerConfig['textCase']): string {
   if (textCase === 'uppercase') return content.toUpperCase();
@@ -114,9 +130,9 @@ export class TextRenderer {
       }
     }
 
-    // 2. Optional drop shadow
+    // 2. Optional drop shadow (independently honors shadow.opacity)
     if (layer.shadow?.enabled) {
-      ctx.shadowColor = layer.shadow.color;
+      ctx.shadowColor = applyColorOpacity(layer.shadow.color, layer.shadow.opacity);
       ctx.shadowBlur = Math.max(0, layer.shadow.blurRatio * fontSizePx);
       ctx.shadowOffsetX = layer.shadow.offsetXRatio * fontSizePx;
       ctx.shadowOffsetY = layer.shadow.offsetYRatio * fontSizePx;
@@ -249,7 +265,9 @@ export class TextRenderer {
     if (layer.gradient.type === 'radial') {
       const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(maxLineW, totalH) * 0.6);
       for (const stop of layer.gradient.stops) {
-        grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stop.color);
+        const stopColor =
+          stop.opacity !== undefined ? applyColorOpacity(stop.color, stop.opacity) : stop.color;
+        grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stopColor);
       }
       return grad;
     }
@@ -260,7 +278,9 @@ export class TextRenderer {
     const dy = Math.sin(angleRad) * halfDiag;
     const grad = ctx.createLinearGradient(-dx, -dy, dx, dy);
     for (const stop of layer.gradient.stops) {
-      grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stop.color);
+      const stopColor =
+        stop.opacity !== undefined ? applyColorOpacity(stop.color, stop.opacity) : stop.color;
+      grad.addColorStop(Math.max(0, Math.min(1, stop.position)), stopColor);
     }
     return grad;
   }

@@ -51,12 +51,14 @@ export function applyPresetToLayer(
       : { x: current.position.x, y: preset.positionY },
     scale: locks.has('fontSize') ? current.scale : preset.scale,
     rotation: locks.has('rotation') ? current.rotation : preset.rotation,
-    fillMode: locks.has('styling') ? current.fillMode : preset.fillMode,
-    gradient: locks.has('styling')
-      ? current.gradient
-      : preset.fillMode === 'gradient'
-        ? { type: 'linear', angleDeg: 135, stops: gradStops }
-        : current.gradient,
+    fillMode:
+      locks.has('color') || locks.has('styling') ? current.fillMode : preset.fillMode,
+    gradient:
+      locks.has('color') || locks.has('styling')
+        ? current.gradient
+        : preset.fillMode === 'gradient'
+          ? { type: 'linear', angleDeg: 135, stops: gradStops }
+          : current.gradient,
     outline: locks.has('styling')
       ? current.outline
       : preset.outlineEnabled

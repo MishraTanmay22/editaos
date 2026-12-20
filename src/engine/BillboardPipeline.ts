@@ -10,6 +10,7 @@ import { createDefaultBillboardConfig } from './billboard/BillboardConfig';
 import { inspectSubjectBounds } from './geometry/SubjectBounds';
 import { getPlacementSuggestions } from './geometry/PlacementEngine';
 import { extractBackgroundColours } from './colour/ColourExtractor';
+import { analyzeVideoRepresentativeColours } from './colour/FrameColourAnalyzer';
 import type { ExtractedVideoColours } from '@/types/phase3';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
@@ -235,6 +236,15 @@ export class BillboardPipeline {
       this.lastPair.maskWidth,
       this.lastPair.maskHeight
     );
+  }
+
+  public async analyzeRepresentativeVideoColours(): Promise<ExtractedVideoColours | null> {
+    const meta = this.videoSource.getMetadata();
+    if (!meta?.objectUrl) {
+      return this.extractCurrentFrameColours();
+    }
+    const multi = await analyzeVideoRepresentativeColours(meta.objectUrl);
+    return multi ?? this.extractCurrentFrameColours();
   }
 
   public rerenderLastPair(): void {

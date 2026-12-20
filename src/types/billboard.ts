@@ -1,4 +1,22 @@
 export type InferenceBackend = 'GPU' | 'CPU' | 'UNINITIALIZED';
+export type RenderingBackend = 'WEBGL2' | 'CANVAS2D' | 'UNINITIALIZED';
+
+export type WorkerLifecycleState =
+  | 'initializing'
+  | 'ready'
+  | 'processing'
+  | 'recovering'
+  | 'failed'
+  | 'disposed';
+
+export type PreviewQuality = 'performance' | 'balanced' | 'high' | 'source';
+
+export const PREVIEW_QUALITY_SCALE: Record<PreviewQuality, number> = {
+  performance: 0.5,
+  balanced: 0.75,
+  high: 0.9,
+  source: 1.0,
+};
 
 export interface VideoMetadata {
   name: string;
@@ -36,7 +54,10 @@ export interface MaskRefinementConfig {
 
 export interface SegmentationMetrics {
   backend: InferenceBackend;
+  renderingBackend: RenderingBackend;
+  workerState: WorkerLifecycleState;
   inferenceLatencyMs: number;
+  compositingLatencyMs: number;
   processingFps: number;
   droppedFrames: number;
   processedFrames: number;
@@ -64,10 +85,104 @@ export interface ProcessedFrameResult {
   backend: InferenceBackend;
 }
 
+export interface NormalizedPoint {
+  x: number;
+  y: number;
+}
+
+export interface SubjectBounds {
+  /** Normalized bounding box [0..1] */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+  /** Approximate fraction of frame occupied by foreground [0..1] */
+  coverage: number;
+  isEmpty: boolean;
+}
+
+export type PlacementPreset =
+  | 'behind-head'
+  | 'behind-upper-body'
+  | 'upper-background'
+  | 'center-background'
+  | 'full-width-billboard'
+  | 'lower-background';
+
+export interface PlacementSuggestion {
+  preset: PlacementPreset;
+  label: string;
+  position: NormalizedPoint;
+  fontSize: number;
+  estimatedVisibility: number;
+}
+
+export type TextAlignment = 'left' | 'center' | 'right';
+export type TextCase = 'none' | 'uppercase' | 'lowercase';
+
+export interface BaseLayerConfig {
+  id: string;
+  visible: boolean;
+  opacity: number;
+  zIndex: number;
+}
+
+export interface VideoLayerConfig extends BaseLayerConfig {
+  type: 'video';
+}
+
+export interface ForegroundLayerConfig extends BaseLayerConfig {
+  type: 'foreground';
+}
+
+export interface TextLayerConfig extends BaseLayerConfig {
+  type: 'text';
+  content: string;
+  fontFamily: string;
+  /** Relative to frame height (e.g. 0.16 = 16% of frame height) */
+  fontSize: number;
+  fontSizeUnit: 'relative-to-frame-height';
+  fontWeight: number;
+  color: string;
+  letterSpacing: number;
+  lineHeight: number;
+  alignment: TextAlignment;
+  textCase: TextCase;
+  position: NormalizedPoint;
+  scale: number;
+  rotation: number;
+}
+
+export type BillboardLayer = VideoLayerConfig | TextLayerConfig | ForegroundLayerConfig;
+
+export interface BillboardConfig {
+  version: 1;
+  skill: 'billboard';
+  canvas: {
+    aspectRatio: string;
+    resolutionMode: PreviewQuality;
+  };
+  layers: BillboardLayer[];
+}
+
+export const SUPPORTED_FONTS = [
+  'Anton',
+  'Bebas Neue',
+  'Oswald',
+  'Inter',
+  'Montserrat',
+  'Archivo Black',
+  'Barlow Condensed',
+] as const;
+
 export const DEFAULT_MASK_REFINEMENT: MaskRefinementConfig = {
   confidenceThreshold: 0.5,
   softness: 0.15,
   featherRadius: 2,
-  temporalSmoothing: 0.45,
+  temporalSmoothing: 0.4,
   morphologyRadius: 0,
 };

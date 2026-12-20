@@ -2,45 +2,76 @@ import { VideoSource } from './video/VideoSource';
 import { PlaybackController } from './video/PlaybackController';
 import { FrameProvider } from './video/FrameProvider';
 import { ForegroundExtractor } from './compositing/ForegroundExtractor';
+import { BillboardCompositor } from './compositing/BillboardCompositor';
 import { PerformanceMonitor } from './performance/PerformanceMonitor';
+import { createDefaultBillboardConfig } from './billboard/BillboardConfig';
+import { inspectSubjectBounds } from './geometry/SubjectBounds';
+import { getPlacementSuggestions } from './geometry/PlacementEngine';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
   DEFAULT_MASK_REFINEMENT,
+  type BillboardConfig,
   type FramePacket,
   type InferenceBackend,
   type MaskRefinementConfig,
+  type PlacementSuggestion,
   type PlaybackState,
   type SegmentationMetrics,
+  type SubjectBounds,
   type VideoMetadata,
+  type WorkerLifecycleState,
 } from '@/types/billboard';
 
 export interface PipelineCallbacks {
   onBackendReady?: (backend: InferenceBackend, labels: string[]) => void;
+  onWorkerState?: (state: WorkerLifecycleState) => void;
   onMetrics?: (metrics: SegmentationMetrics) => void;
   onPlaybackState?: (state: PlaybackState) => void;
+  onSubjectUpdate?: (bounds: SubjectBounds, suggestions: PlacementSuggestion[]) => void;
   onError?: (message: string) => void;
 }
+
+interface CachedCompositePair {
+  frameId: number;
+  generationId: number;
+  timestampMs: number;
+  sourceBitmap: ImageBitmap;
+  sourceWidth: number;
+  sourceHeight: number;
+  maskData: Uint8ClampedArray;
+  maskWidth: number;
+  maskHeight: number;
+}
+
+const MAX_WORKER_RECOVERY_ATTEMPTS = 2;
 
 export class BillboardPipeline {
   public readonly videoSource = new VideoSource();
   public readonly playback = new PlaybackController();
   public readonly performance = new PerformanceMonitor();
   private readonly extractor = new ForegroundExtractor();
+  private readonly compositor = new BillboardCompositor();
   private frameProvider: FrameProvider;
 
   private worker: Worker | null = null;
-  private workerReady = false;
+  private workerInstanceId = 0;
+  private workerState: WorkerLifecycleState = 'initializing';
+  private recoveryAttempts = 0;
   private isWorkerBusy = false;
   private pendingPacket: FramePacket | null = null;
   private inFlightBitmaps = new Map<number, ImageBitmap>();
+  private lastPair: CachedCompositePair | null = null;
 
   private videoEl: HTMLVideoElement | null = null;
+  private compositeCanvas: HTMLCanvasElement | null = null;
   private maskCanvas: HTMLCanvasElement | null = null;
   private foregroundCanvas: HTMLCanvasElement | null = null;
 
-  private config: MaskRefinementConfig = { ...DEFAULT_MASK_REFINEMENT };
+  private maskConfig: MaskRefinementConfig = { ...DEFAULT_MASK_REFINEMENT };
+  private billboardConfig: BillboardConfig = createDefaultBillboardConfig();
   private callbacks: PipelineCallbacks;
   private unsubPlayback: (() => void) | null = null;
+  private disposed = false;
 
   constructor(callbacks: PipelineCallbacks = {}) {
     this.callbacks = callbacks;
@@ -50,38 +81,27 @@ export class BillboardPipeline {
   }
 
   public async init(): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.disposed) return;
     if (this.worker) return;
+    this.spawnWorker();
+  }
 
-    this.worker = new Worker(new URL('../workers/segmentation.worker.ts', import.meta.url));
-    this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-      this.handleWorkerMessage(event.data);
-    };
-    this.worker.onerror = (err) => {
-      this.isWorkerBusy = false;
-      for (const bmp of this.inFlightBitmaps.values()) {
-        bmp.close();
-      }
-      this.inFlightBitmaps.clear();
-      this.callbacks.onError?.(err.message || 'Segmentation worker error');
-      this.flushPending();
-    };
-
-    const initMsg: WorkerRequest = {
-      type: 'init',
-      wasmBasePath: '/mediapipe/wasm',
-      modelAssetPath: '/models/selfie_segmenter.tflite',
-    };
-    this.worker.postMessage(initMsg);
+  public retryWorker(): void {
+    if (this.disposed) return;
+    this.recoveryAttempts = 0;
+    this.terminateWorker();
+    this.spawnWorker();
   }
 
   public attachElements(
     video: HTMLVideoElement,
-    maskCanvas: HTMLCanvasElement,
-    foregroundCanvas: HTMLCanvasElement
+    compositeCanvas: HTMLCanvasElement,
+    maskCanvas: HTMLCanvasElement | null = null,
+    foregroundCanvas: HTMLCanvasElement | null = null
   ): void {
     this.detachElements();
     this.videoEl = video;
+    this.compositeCanvas = compositeCanvas;
     this.maskCanvas = maskCanvas;
     this.foregroundCanvas = foregroundCanvas;
 
@@ -98,11 +118,39 @@ export class BillboardPipeline {
     this.frameProvider.start(video);
   }
 
+  public setDebugCanvases(
+    maskCanvas: HTMLCanvasElement | null,
+    foregroundCanvas: HTMLCanvasElement | null
+  ): void {
+    this.maskCanvas = maskCanvas;
+    this.foregroundCanvas = foregroundCanvas;
+    if (this.lastPair) {
+      if (this.maskCanvas) {
+        this.extractor.renderMaskPreview(
+          this.maskCanvas,
+          this.lastPair.maskData,
+          this.lastPair.maskWidth,
+          this.lastPair.maskHeight
+        );
+      }
+      if (this.foregroundCanvas) {
+        this.extractor.renderIsolatedForeground(
+          this.foregroundCanvas,
+          this.lastPair.sourceBitmap,
+          this.lastPair.maskData,
+          this.lastPair.maskWidth,
+          this.lastPair.maskHeight
+        );
+      }
+    }
+  }
+
   public detachElements(): void {
     this.frameProvider.stop();
     this.unsubPlayback?.();
     this.unsubPlayback = null;
     this.videoEl = null;
+    this.compositeCanvas = null;
     this.maskCanvas = null;
     this.foregroundCanvas = null;
   }
@@ -114,17 +162,45 @@ export class BillboardPipeline {
   }
 
   public updateConfig(next: Partial<MaskRefinementConfig>): void {
-    this.config = { ...this.config, ...next };
+    this.maskConfig = { ...this.maskConfig, ...next };
   }
 
   public getConfig(): MaskRefinementConfig {
-    return { ...this.config };
+    return { ...this.maskConfig };
+  }
+
+  public updateBillboardConfig(next: BillboardConfig): void {
+    this.billboardConfig = next;
+    // Immediately re-composite cached frame+mask pair without re-running segmentation!
+    this.rerenderLastPair();
+  }
+
+  public getBillboardConfig(): BillboardConfig {
+    return this.billboardConfig;
+  }
+
+  public rerenderLastPair(): void {
+    if (!this.lastPair || !this.compositeCanvas) return;
+    const latency = this.compositor.render({
+      targetCanvas: this.compositeCanvas,
+      sourceFrame: this.lastPair.sourceBitmap,
+      sourceWidth: this.lastPair.sourceWidth,
+      sourceHeight: this.lastPair.sourceHeight,
+      maskData: this.lastPair.maskData,
+      maskWidth: this.lastPair.maskWidth,
+      maskHeight: this.lastPair.maskHeight,
+      config: this.billboardConfig,
+    });
+    this.performance.setRenderingBackend(this.compositor.getBackend());
+    this.performance.recordCompositingLatency(latency);
+    this.callbacks.onMetrics?.(this.performance.getMetrics());
   }
 
   public resetProcessing(): void {
     const genId = this.playback.bumpGeneration();
     this.frameProvider.reset();
     this.performance.reset();
+    this.clearCachedPair();
 
     if (this.pendingPacket) {
       this.pendingPacket.bitmap.close();
@@ -136,7 +212,7 @@ export class BillboardPipeline {
     }
     this.inFlightBitmaps.clear();
 
-    if (this.worker && this.workerReady) {
+    if (this.worker && this.workerState === 'ready') {
       const msg: WorkerRequest = { type: 'reset', generationId: genId };
       this.worker.postMessage(msg);
     }
@@ -151,22 +227,89 @@ export class BillboardPipeline {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.detachElements();
     this.resetProcessing();
     this.videoSource.dispose();
     this.extractor.dispose();
+    this.compositor.dispose();
+    this.terminateWorker();
+    this.setWorkerState('disposed');
+  }
 
+  private setWorkerState(next: WorkerLifecycleState): void {
+    this.workerState = next;
+    this.performance.setWorkerState(next);
+    this.callbacks.onWorkerState?.(next);
+    this.callbacks.onMetrics?.(this.performance.getMetrics());
+  }
+
+  private clearCachedPair(): void {
+    if (this.lastPair) {
+      this.lastPair.sourceBitmap.close();
+      this.lastPair = null;
+    }
+  }
+
+  private spawnWorker(): void {
+    const instanceId = ++this.workerInstanceId;
+    this.setWorkerState(this.recoveryAttempts > 0 ? 'recovering' : 'initializing');
+    this.isWorkerBusy = false;
+
+    const worker = new Worker(new URL('../workers/segmentation.worker.ts', import.meta.url));
+    this.worker = worker;
+
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      if (instanceId !== this.workerInstanceId || this.disposed) return;
+      this.handleWorkerMessage(event.data);
+    };
+
+    worker.onerror = (err) => {
+      if (instanceId !== this.workerInstanceId || this.disposed) return;
+      this.handleFatalWorkerFailure(err.message || 'Segmentation worker crashed');
+    };
+
+    const initMsg: WorkerRequest = {
+      type: 'init',
+      wasmBasePath: '/mediapipe/wasm',
+      modelAssetPath: '/models/selfie_segmenter.tflite',
+    };
+    worker.postMessage(initMsg);
+  }
+
+  private terminateWorker(): void {
     if (this.worker) {
-      const msg: WorkerRequest = { type: 'dispose' };
-      this.worker.postMessage(msg);
+      this.workerInstanceId += 1;
+      try {
+        const msg: WorkerRequest = { type: 'dispose' };
+        this.worker.postMessage(msg);
+      } catch {
+        // Ignore postMessage errors during termination
+      }
       this.worker.terminate();
       this.worker = null;
-      this.workerReady = false;
+    }
+    this.isWorkerBusy = false;
+    for (const bmp of this.inFlightBitmaps.values()) {
+      bmp.close();
+    }
+    this.inFlightBitmaps.clear();
+  }
+
+  private handleFatalWorkerFailure(reason: string): void {
+    this.terminateWorker();
+    this.callbacks.onError?.(reason);
+
+    if (this.recoveryAttempts < MAX_WORKER_RECOVERY_ATTEMPTS && !this.disposed) {
+      this.recoveryAttempts += 1;
+      this.spawnWorker();
+    } else {
+      this.setWorkerState('failed');
     }
   }
 
   private enqueueFrame(packet: FramePacket): void {
-    if (!this.worker || !this.workerReady) {
+    if (!this.worker || (this.workerState !== 'ready' && this.workerState !== 'processing')) {
       packet.bitmap.close();
       return;
     }
@@ -184,7 +327,7 @@ export class BillboardPipeline {
   }
 
   private async dispatchToWorker(packet: FramePacket): Promise<void> {
-    if (!this.worker || !this.workerReady) {
+    if (!this.worker || (this.workerState !== 'ready' && this.workerState !== 'processing')) {
       packet.bitmap.close();
       return;
     }
@@ -196,21 +339,22 @@ export class BillboardPipeline {
     }
 
     this.isWorkerBusy = true;
+    this.setWorkerState('processing');
     let workerBitmap: ImageBitmap | null = null;
+    const expectedInstance = this.workerInstanceId;
 
     try {
-      // Clone bitmap: one for worker transfer, one kept for foreground compositing
       workerBitmap = await createImageBitmap(packet.bitmap);
 
-      // Re-check generation after async clone in case seek/replace/reset happened
       if (
         !this.worker ||
-        !this.workerReady ||
+        expectedInstance !== this.workerInstanceId ||
         packet.generationId < this.playback.getGenerationId()
       ) {
         workerBitmap.close();
         packet.bitmap.close();
         this.isWorkerBusy = false;
+        if (this.workerState === 'processing') this.setWorkerState('ready');
         this.flushPending();
         return;
       }
@@ -223,12 +367,11 @@ export class BillboardPipeline {
         generationId: packet.generationId,
         timestampMs: packet.timestampMs,
         bitmap: workerBitmap,
-        config: this.config,
+        config: this.maskConfig,
       };
 
-      const toTransfer = workerBitmap;
-      workerBitmap = null; // Ownership transferred to worker
-      this.worker.postMessage(msg, [toTransfer]);
+      this.worker.postMessage(msg, [workerBitmap]);
+      workerBitmap = null; // Mark transferred ONLY after postMessage succeeds
     } catch {
       workerBitmap?.close();
       const kept = this.inFlightBitmaps.get(packet.frameId);
@@ -239,16 +382,19 @@ export class BillboardPipeline {
         packet.bitmap.close();
       }
       this.isWorkerBusy = false;
+      if (this.workerState === 'processing') this.setWorkerState('ready');
       this.flushPending();
     }
   }
 
   private handleWorkerMessage(msg: WorkerResponse): void {
     if (msg.type === 'ready') {
-      this.workerReady = true;
+      this.recoveryAttempts = 0;
+      this.setWorkerState('ready');
       this.performance.setBackend(msg.backend);
       this.callbacks.onBackendReady?.(msg.backend, msg.labels);
       this.callbacks.onMetrics?.(this.performance.getMetrics());
+      this.flushPending();
       return;
     }
 
@@ -266,6 +412,7 @@ export class BillboardPipeline {
         this.inFlightBitmaps.clear();
       }
       this.isWorkerBusy = false;
+      this.setWorkerState('ready');
       this.callbacks.onError?.(msg.message);
       this.flushPending();
       return;
@@ -278,27 +425,46 @@ export class BillboardPipeline {
         this.inFlightBitmaps.delete(msg.frameId);
       }
       this.isWorkerBusy = false;
+      this.setWorkerState('ready');
       this.flushPending();
       return;
     }
 
     if (msg.type === 'result') {
       this.isWorkerBusy = false;
+      this.setWorkerState('ready');
       const sourceBitmap = this.inFlightBitmaps.get(msg.frameId);
       this.inFlightBitmaps.delete(msg.frameId);
 
       const currentGen = this.playback.getGenerationId();
-      if (msg.generationId < currentGen) {
+      if (msg.generationId < currentGen || !sourceBitmap) {
         sourceBitmap?.close();
         this.flushPending();
         return;
       }
 
+      // Replace cached pair for paused typography rerendering
+      this.clearCachedPair();
+      this.lastPair = {
+        frameId: msg.frameId,
+        generationId: msg.generationId,
+        timestampMs: msg.timestampMs,
+        sourceBitmap,
+        sourceWidth: sourceBitmap.width,
+        sourceHeight: sourceBitmap.height,
+        maskData: msg.maskData,
+        maskWidth: msg.width,
+        maskHeight: msg.height,
+      };
+
+      // Render Billboard composite at preserved source/preview resolution
+      this.rerenderLastPair();
+
+      // Update debug canvases if currently visible
       if (this.maskCanvas) {
         this.extractor.renderMaskPreview(this.maskCanvas, msg.maskData, msg.width, msg.height);
       }
-
-      if (this.foregroundCanvas && sourceBitmap) {
+      if (this.foregroundCanvas) {
         this.extractor.renderIsolatedForeground(
           this.foregroundCanvas,
           sourceBitmap,
@@ -308,7 +474,10 @@ export class BillboardPipeline {
         );
       }
 
-      sourceBitmap?.close();
+      // Update subject bounds and placement suggestions
+      const bounds = inspectSubjectBounds(msg.maskData, msg.width, msg.height);
+      const suggestions = getPlacementSuggestions(bounds, msg.maskData, msg.width, msg.height);
+      this.callbacks.onSubjectUpdate?.(bounds, suggestions);
 
       this.performance.setBackend(msg.backend);
       this.performance.recordProcessedFrame(msg.inferenceLatencyMs, msg.timestampMs);
@@ -319,7 +488,7 @@ export class BillboardPipeline {
   }
 
   private flushPending(): void {
-    if (this.pendingPacket && !this.isWorkerBusy) {
+    if (this.pendingPacket && !this.isWorkerBusy && this.workerState === 'ready') {
       const next = this.pendingPacket;
       this.pendingPacket = null;
       void this.dispatchToWorker(next);

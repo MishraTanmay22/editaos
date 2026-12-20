@@ -1,36 +1,72 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Billboard — Local AI Video Editing Skill
 
-## Getting Started
+Billboard transforms ordinary talking-head footage into cinematic Instagram Reels with oversized typography positioned **behind the speaker**.
 
-First, run the development server:
+All video processing, segmentation, and compositing happen **100% locally on the user's device** (zero cloud GPUs, zero external uploads, zero paid video APIs).
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Current Status
+
+- **Phase 1 (Complete & Hardened)**: Local video import, playback/seeking, MediaPipe person segmentation in a Web Worker, GPU-first with CPU fallback, mask refinement (threshold, soft alpha, erosion/dilation, feathering, temporal smoothing, bilinear resizing), bounded queueing, stale-frame invalidation, and worker lifecycle recovery.
+- **Phase 2 (Complete)**: Hardware-accelerated **Billboard Compositing Engine** (WebGL2/GLSL with Canvas 2D fallback), preserved source-resolution compositing, configurable preview quality, reusable typography renderer with texture caching, subject-aware placement suggestions, versioned Zod-validated JSON configuration, and updated dark-themed development workspace.
+
+## Architecture
+
+```text
+src/
+  engine/
+    BillboardPipeline.ts          # Pipeline coordinator + worker lifecycle & recovery
+    video/
+      VideoSource.ts              # Local Object URL import & metadata probing
+      PlaybackController.ts       # Play/pause/seek/restart + generation tracking
+      FrameProvider.ts            # requestVideoFrameCallback / rAF frame capture
+    segmentation/
+      SegmentationEngine.ts       # Replaceable segmentation interface
+      MediaPipeSegmenter.ts       # Local MediaPipe ImageSegmenter (GPU/CPU)
+      MaskProcessor.ts            # Threshold, morphology, feathering, smoothing, bilinear resize
+    compositing/
+      ForegroundExtractor.ts      # Debug mask & isolated RGBA foreground rendering
+      CompositingShader.ts        # WebGL2 GLSL alpha compositing shaders
+      CanvasRenderer.ts           # Pure pixel-level alpha compositing fallback/math
+      BillboardCompositor.ts      # WebGL2/Canvas2D dual-backend compositor
+    typography/
+      TextRenderer.ts             # Reusable typography renderer with texture caching
+    geometry/
+      SubjectBounds.ts            # Normalized foreground bounding box estimation
+      PlacementEngine.ts          # Deterministic placement suggestions & occlusion estimation
+    billboard/
+      BillboardConfig.ts          # Default config & pure typed MCP-ready layer operations
+      BillboardSchema.ts          # Zod schema validation & JSON serialization
+    performance/
+      PerformanceMonitor.ts       # Latency, FPS, backend & worker state tracking
+  workers/
+    segmentation.worker.ts        # Background inference + guaranteed terminal responses
+  components/
+    BillboardWorkspace.tsx        # Minimal development workspace UI
+  types/
+    billboard.ts                  # Shared TypeScript definitions
+  tests/                          # Vitest unit tests
+e2e/
+  billboard.spec.ts               # Playwright browser test
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Development Commands
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm install
+npm run dev          # Start local development server
+npm test             # Run Vitest unit tests
+npm run typecheck    # Run TypeScript compiler check
+npm run lint         # Run ESLint
+npm run build        # Build production Next.js bundle
+npx playwright install chromium && npm run test:e2e  # Run browser tests
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Dependency Licenses
 
-## Learn More
+- `next`, `react`, `react-dom`, `tailwindcss`, `zod`, `vitest`, `@playwright/test`: MIT
+- `@mediapipe/tasks-vision` & `public/models/selfie_segmenter.tflite`: Apache-2.0
 
-To learn more about Next.js, take a look at the following resources:
+## Known Limitations
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- The bundled `selfie_segmenter.tflite` (244 KB) prioritizes real-time local speed; fine curly hair strands, glasses frames, and fast-moving hands may exhibit softness. The `SegmentationEngine` interface keeps the model replaceable.
+- Playwright Chromium binary must be installed (`npx playwright install chromium`) to run `npm run test:e2e` in headless environments.

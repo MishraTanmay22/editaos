@@ -65,8 +65,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (msg.type === 'reset') {
-    activeGenerationId = msg.generationId;
-    segmenter?.reset();
+    if (msg.generationId >= activeGenerationId) {
+      activeGenerationId = msg.generationId;
+    }
     maskProcessor.reset();
     return;
   }
@@ -86,6 +87,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const response: WorkerResponse = { type: 'stale', frameId, generationId };
       self.postMessage(response);
       return;
+    }
+
+    if (generationId > activeGenerationId) {
+      activeGenerationId = generationId;
+      maskProcessor.reset();
     }
 
     try {

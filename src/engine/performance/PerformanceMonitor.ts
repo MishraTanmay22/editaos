@@ -1,8 +1,16 @@
-import type { InferenceBackend, SegmentationMetrics } from '@/types/billboard';
+import type {
+  InferenceBackend,
+  RenderingBackend,
+  SegmentationMetrics,
+  WorkerLifecycleState,
+} from '@/types/billboard';
 
 export class PerformanceMonitor {
   private backend: InferenceBackend = 'UNINITIALIZED';
+  private renderingBackend: RenderingBackend = 'UNINITIALIZED';
+  private workerState: WorkerLifecycleState = 'initializing';
   private latencySamples: number[] = [];
+  private compositingSamples: number[] = [];
   private frameTimestamps: number[] = [];
   private droppedFrames = 0;
   private processedFrames = 0;
@@ -11,6 +19,14 @@ export class PerformanceMonitor {
 
   public setBackend(backend: InferenceBackend): void {
     this.backend = backend;
+  }
+
+  public setRenderingBackend(renderingBackend: RenderingBackend): void {
+    this.renderingBackend = renderingBackend;
+  }
+
+  public setWorkerState(workerState: WorkerLifecycleState): void {
+    this.workerState = workerState;
   }
 
   public recordProcessedFrame(inferenceLatencyMs: number, sourceTimestampMs: number): void {
@@ -24,10 +40,16 @@ export class PerformanceMonitor {
     }
 
     this.frameTimestamps.push(now);
-    // Keep only timestamps within the last 1000ms for accurate FPS
     const cutoff = now - 1000;
     while (this.frameTimestamps.length > 0 && this.frameTimestamps[0] < cutoff) {
       this.frameTimestamps.shift();
+    }
+  }
+
+  public recordCompositingLatency(latencyMs: number): void {
+    this.compositingSamples.push(latencyMs);
+    if (this.compositingSamples.length > this.maxSamples) {
+      this.compositingSamples.shift();
     }
   }
 
@@ -41,9 +63,17 @@ export class PerformanceMonitor {
         ? this.latencySamples.reduce((a, b) => a + b, 0) / this.latencySamples.length
         : 0;
 
+    const avgCompositing =
+      this.compositingSamples.length > 0
+        ? this.compositingSamples.reduce((a, b) => a + b, 0) / this.compositingSamples.length
+        : 0;
+
     return {
       backend: this.backend,
+      renderingBackend: this.renderingBackend,
+      workerState: this.workerState,
       inferenceLatencyMs: Math.round(avgLatency * 10) / 10,
+      compositingLatencyMs: Math.round(avgCompositing * 10) / 10,
       processingFps: this.frameTimestamps.length,
       droppedFrames: this.droppedFrames,
       processedFrames: this.processedFrames,
@@ -53,6 +83,7 @@ export class PerformanceMonitor {
 
   public reset(): void {
     this.latencySamples = [];
+    this.compositingSamples = [];
     this.frameTimestamps = [];
     this.droppedFrames = 0;
     this.processedFrames = 0;

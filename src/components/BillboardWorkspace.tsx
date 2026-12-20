@@ -1,14 +1,27 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BillboardPipeline } from '@/engine/BillboardPipeline';
 import {
+  DEFAULT_TEXT_LAYER_ID,
+  createDefaultBillboardConfig,
+  setLayerVisibility,
+  setTextLayerOrder,
+  updateTextLayer,
+} from '@/engine/billboard/BillboardConfig';
+import {
   DEFAULT_MASK_REFINEMENT,
+  SUPPORTED_FONTS,
+  type BillboardConfig,
   type InferenceBackend,
   type MaskRefinementConfig,
+  type PlacementSuggestion,
   type PlaybackState,
+  type PreviewQuality,
   type SegmentationMetrics,
+  type TextLayerConfig,
   type VideoMetadata,
+  type WorkerLifecycleState,
 } from '@/types/billboard';
 
 function formatTime(sec: number): string {
@@ -26,17 +39,25 @@ function formatBytes(bytes: number): string {
 export default function BillboardWorkspace() {
   const pipelineRef = useRef<BillboardPipeline | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const compositeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const foregroundCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [videoMeta, setVideoMeta] = useState<VideoMetadata | null>(null);
   const [backend, setBackend] = useState<InferenceBackend>('UNINITIALIZED');
-  const [labels, setLabels] = useState<string[]>([]);
+  const [workerState, setWorkerState] = useState<WorkerLifecycleState>('initializing');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [showDebugPreviews, setShowDebugPreviews] = useState(false);
+  const [textInFront, setTextInFront] = useState(false);
+  const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
 
-  const [config, setConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
+  const [maskConfig, setMaskConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
+  const [billboardConfig, setBillboardConfig] = useState<BillboardConfig>(() =>
+    createDefaultBillboardConfig()
+  );
+
   const [playback, setPlayback] = useState<PlaybackState>({
     isPlaying: false,
     currentTimeSec: 0,
@@ -47,21 +68,29 @@ export default function BillboardWorkspace() {
   });
   const [metrics, setMetrics] = useState<SegmentationMetrics>({
     backend: 'UNINITIALIZED',
+    renderingBackend: 'UNINITIALIZED',
+    workerState: 'initializing',
     inferenceLatencyMs: 0,
+    compositingLatencyMs: 0,
     processingFps: 0,
     droppedFrames: 0,
     processedFrames: 0,
     lastFrameTimestampMs: 0,
   });
 
+  const textLayer = useMemo<TextLayerConfig | undefined>(() => {
+    return billboardConfig.layers.find(
+      (l): l is TextLayerConfig => l.type === 'text' && l.id === DEFAULT_TEXT_LAYER_ID
+    );
+  }, [billboardConfig]);
+
   useEffect(() => {
     const pipeline = new BillboardPipeline({
-      onBackendReady: (b, lbls) => {
-        setBackend(b);
-        setLabels(lbls);
-      },
+      onBackendReady: (b) => setBackend(b),
+      onWorkerState: (s) => setWorkerState(s),
       onMetrics: (m) => setMetrics(m),
       onPlaybackState: (s) => setPlayback(s),
+      onSubjectUpdate: (_bounds, suggs) => setSuggestions(suggs),
       onError: (msg) => setErrorMsg(msg),
     });
 
@@ -77,16 +106,43 @@ export default function BillboardWorkspace() {
   useEffect(() => {
     const pipeline = pipelineRef.current;
     const video = videoRef.current;
-    const maskCanvas = maskCanvasRef.current;
-    const fgCanvas = foregroundCanvasRef.current;
+    const compositeCanvas = compositeCanvasRef.current;
 
-    if (pipeline && video && maskCanvas && fgCanvas && videoMeta) {
-      pipeline.attachElements(video, maskCanvas, fgCanvas);
+    if (pipeline && video && compositeCanvas && videoMeta) {
+      pipeline.attachElements(
+        video,
+        compositeCanvas,
+        showDebugPreviews ? maskCanvasRef.current : null,
+        showDebugPreviews ? foregroundCanvasRef.current : null
+      );
       return () => {
         pipeline.detachElements();
       };
     }
-  }, [videoMeta]);
+  }, [videoMeta, showDebugPreviews]);
+
+  useEffect(() => {
+    pipelineRef.current?.setDebugCanvases(
+      showDebugPreviews ? maskCanvasRef.current : null,
+      showDebugPreviews ? foregroundCanvasRef.current : null
+    );
+  }, [showDebugPreviews]);
+
+  const applyBillboardConfig = useCallback((next: BillboardConfig) => {
+    setBillboardConfig(next);
+    pipelineRef.current?.updateBillboardConfig(next);
+  }, []);
+
+  const updateText = useCallback(
+    (updates: Partial<Omit<TextLayerConfig, 'id' | 'type'>>) => {
+      setBillboardConfig((prev) => {
+        const next = updateTextLayer(prev, DEFAULT_TEXT_LAYER_ID, updates);
+        pipelineRef.current?.updateBillboardConfig(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const handleFile = useCallback(async (file: File) => {
     const pipeline = pipelineRef.current;
@@ -112,11 +168,11 @@ export default function BillboardWorkspace() {
     [handleFile]
   );
 
-  const updateConfigField = <K extends keyof MaskRefinementConfig>(
+  const updateMaskField = <K extends keyof MaskRefinementConfig>(
     key: K,
     value: MaskRefinementConfig[K]
   ) => {
-    setConfig((prev) => {
+    setMaskConfig((prev) => {
       const next = { ...prev, [key]: value };
       pipelineRef.current?.updateConfig(next);
       if (!playback.isPlaying) {
@@ -132,12 +188,33 @@ export default function BillboardWorkspace() {
       <header className="border-b border-zinc-800 px-6 py-3 flex flex-wrap items-center justify-between gap-4 bg-zinc-900/60">
         <div className="flex items-center gap-3">
           <span className="text-sm font-semibold tracking-wide uppercase text-zinc-100">
-            Billboard — Phase 1
+            Billboard — Phase 2
           </span>
-          <span className="text-xs text-zinc-400">Local Video &amp; Person Segmentation</span>
+          <span className="text-xs text-zinc-400">Local Compositing Engine</span>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-mono">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+          <span
+            data-testid="worker-state-badge"
+            className={`px-2 py-1 rounded border ${
+              workerState === 'failed'
+                ? 'border-red-700 bg-red-950/60 text-red-300'
+                : workerState === 'recovering'
+                  ? 'border-amber-700 bg-amber-950/60 text-amber-300'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+            }`}
+          >
+            Worker: {workerState}
+          </span>
+          {workerState === 'failed' && (
+            <button
+              type="button"
+              onClick={() => pipelineRef.current?.retryWorker()}
+              className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white"
+            >
+              Retry Worker
+            </button>
+          )}
           <span
             data-testid="backend-badge"
             className={`px-2 py-1 rounded border ${
@@ -148,16 +225,16 @@ export default function BillboardWorkspace() {
                   : 'border-zinc-700 bg-zinc-900 text-zinc-400'
             }`}
           >
-            Backend: {backend}
+            Seg: {backend}
+          </span>
+          <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
+            Render: {metrics.renderingBackend}
           </span>
           <span data-testid="fps-badge" className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800">
             {metrics.processingFps} FPS
           </span>
           <span data-testid="latency-badge" className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800">
-            {metrics.inferenceLatencyMs.toFixed(1)} ms
-          </span>
-          <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-            Dropped: {metrics.droppedFrames}
+            Seg {metrics.inferenceLatencyMs.toFixed(1)}ms / Comp {metrics.compositingLatencyMs.toFixed(1)}ms
           </span>
         </div>
       </header>
@@ -176,8 +253,8 @@ export default function BillboardWorkspace() {
         </div>
       )}
 
-      {/* Main Content */}
-      <main className="flex-1 p-6 flex flex-col gap-6">
+      {/* Main */}
+      <main className="flex-1 p-6 flex flex-col gap-5">
         {/* Importer */}
         <div
           onDragOver={(e) => {
@@ -186,13 +263,13 @@ export default function BillboardWorkspace() {
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`border border-dashed rounded-lg p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+          className={`border border-dashed rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
             isDragging
               ? 'border-sky-500 bg-sky-950/20'
               : 'border-zinc-800 bg-zinc-900/40 hover:border-zinc-700'
           }`}
         >
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-0.5">
             <div className="text-sm font-medium text-zinc-200">
               {videoMeta ? videoMeta.name : 'Import local talking-head video'}
             </div>
@@ -201,11 +278,43 @@ export default function BillboardWorkspace() {
                 ? `${videoMeta.width}×${videoMeta.height} (${videoMeta.orientation}) • ${formatTime(
                     videoMeta.durationSec
                   )} • ${formatBytes(videoMeta.sizeBytes)} • Local Object URL`
-                : 'Drag & drop MP4, WebM, or MOV here, or select a file. 100% local processing.'}
+                : 'Drag & drop MP4, WebM, or MOV. 100% local processing — zero uploads.'}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            <select
+              aria-label="Preview quality"
+              value={billboardConfig.canvas.resolutionMode}
+              onChange={(e) =>
+                applyBillboardConfig({
+                  ...billboardConfig,
+                  canvas: {
+                    ...billboardConfig.canvas,
+                    resolutionMode: e.target.value as PreviewQuality,
+                  },
+                })
+              }
+              className="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-zinc-200"
+            >
+              <option value="performance">Preview: Performance (50%)</option>
+              <option value="balanced">Preview: Balanced (75%)</option>
+              <option value="high">Preview: High (90%)</option>
+              <option value="source">Preview: Source (100%)</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowDebugPreviews((v) => !v)}
+              className={`px-2.5 py-1.5 rounded border text-xs ${
+                showDebugPreviews
+                  ? 'border-sky-600 bg-sky-950/40 text-sky-300'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {showDebugPreviews ? 'Hide Debug Views' : 'Show Mask / FG Debug'}
+            </button>
+
             <input
               ref={fileInputRef}
               type="file"
@@ -227,9 +336,8 @@ export default function BillboardWorkspace() {
           </div>
         </div>
 
-        {/* 3 Previews */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1">
-          {/* 1. Original Video */}
+        {/* Primary Previews */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
             <div className="px-3 py-2 border-b border-zinc-800 text-xs font-medium text-zinc-300 flex justify-between">
               <span>1. Original Video</span>
@@ -237,7 +345,7 @@ export default function BillboardWorkspace() {
                 {videoMeta ? `${videoMeta.width}×${videoMeta.height}` : '—'}
               </span>
             </div>
-            <div className="flex-1 min-h-[280px] flex items-center justify-center bg-black p-2">
+            <div className="flex-1 min-h-[300px] flex items-center justify-center bg-black p-2">
               {videoMeta ? (
                 <video
                   ref={videoRef}
@@ -255,59 +363,265 @@ export default function BillboardWorkspace() {
             </div>
           </div>
 
-          {/* 2. Segmentation Mask */}
           <div className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
             <div className="px-3 py-2 border-b border-zinc-800 text-xs font-medium text-zinc-300 flex justify-between">
-              <span>2. Person Mask</span>
+              <span>2. Billboard Composite</span>
               <span className="text-zinc-500 font-mono">
-                {labels.length > 0 ? labels.join(', ') : 'alpha'}
+                {textInFront ? 'Debug: Text in Front' : 'Text Behind Speaker'}
               </span>
             </div>
-            <div className="flex-1 min-h-[280px] flex items-center justify-center bg-black p-2">
+            <div className="flex-1 min-h-[300px] flex items-center justify-center bg-black p-2">
               <canvas
-                ref={maskCanvasRef}
-                data-testid="mask-canvas"
-                className="max-h-[460px] max-w-full object-contain"
-              />
-            </div>
-          </div>
-
-          {/* 3. Isolated Foreground Person */}
-          <div className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
-            <div className="px-3 py-2 border-b border-zinc-800 text-xs font-medium text-zinc-300 flex justify-between">
-              <span>3. Isolated Foreground</span>
-              <span className="text-zinc-500 font-mono">RGBA</span>
-            </div>
-            <div
-              className="flex-1 min-h-[280px] flex items-center justify-center p-2"
-              style={{
-                backgroundColor: '#18181b',
-                backgroundImage:
-                  'linear-gradient(45deg, #27272a 25%, transparent 25%), linear-gradient(-45deg, #27272a 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #27272a 75%), linear-gradient(-45deg, transparent 75%, #27272a 75%)',
-                backgroundSize: '20px 20px',
-                backgroundPosition: '0 0, 0 10px, 10px -10px, -10px 0px',
-              }}
-            >
-              <canvas
-                ref={foregroundCanvasRef}
-                data-testid="foreground-canvas"
+                ref={compositeCanvasRef}
+                data-testid="composite-canvas"
                 className="max-h-[460px] max-w-full object-contain"
               />
             </div>
           </div>
         </div>
 
-        {/* Playback + Refinement Controls */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Playback Controls */}
+        {/* Optional Debug Previews */}
+        {showDebugPreviews && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-800 text-xs text-zinc-400">
+                Debug: Person Mask
+              </div>
+              <div className="min-h-[200px] flex items-center justify-center bg-black p-2">
+                <canvas ref={maskCanvasRef} className="max-h-[280px] max-w-full object-contain" />
+              </div>
+            </div>
+            <div className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-800 text-xs text-zinc-400">
+                Debug: Isolated Foreground
+              </div>
+              <div
+                className="min-h-[200px] flex items-center justify-center p-2"
+                style={{
+                  backgroundColor: '#18181b',
+                  backgroundImage:
+                    'linear-gradient(45deg, #27272a 25%, transparent 25%), linear-gradient(-45deg, #27272a 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #27272a 75%), linear-gradient(-45deg, transparent 75%, #27272a 75%)',
+                  backgroundSize: '18px 18px',
+                  backgroundPosition: '0 0, 0 9px, 9px -9px, -9px 0px',
+                }}
+              >
+                <canvas
+                  ref={foregroundCanvasRef}
+                  className="max-h-[280px] max-w-full object-contain"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Controls Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Typography Controls */}
+          {textLayer && (
+            <div className="lg:col-span-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200">Billboard Typography</span>
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextFront = !textInFront;
+                      setTextInFront(nextFront);
+                      applyBillboardConfig(
+                        setTextLayerOrder(billboardConfig, DEFAULT_TEXT_LAYER_ID, nextFront)
+                      );
+                    }}
+                    className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
+                  >
+                    {textInFront ? 'Send Behind Speaker' : 'Bring In Front (Debug)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBillboardConfig(createDefaultBillboardConfig())}
+                    className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="sm:col-span-2 flex flex-col gap-1 text-xs">
+                  <span className="text-zinc-400">Text Content</span>
+                  <input
+                    type="text"
+                    value={textLayer.content}
+                    onChange={(e) => updateText({ content: e.target.value })}
+                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-zinc-400">Font Family</span>
+                  <select
+                    value={textLayer.fontFamily}
+                    onChange={(e) => updateText({ fontFamily: e.target.value })}
+                    className="px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  >
+                    {SUPPORTED_FONTS.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Colour ({textLayer.color})</span>
+                  <input
+                    type="color"
+                    value={textLayer.color}
+                    onChange={(e) => updateText({ color: e.target.value })}
+                    className="h-8 w-full rounded bg-zinc-950 border border-zinc-700"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">
+                    Size ({Math.round(textLayer.fontSize * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.45}
+                    step={0.01}
+                    value={textLayer.fontSize}
+                    onChange={(e) => updateText({ fontSize: parseFloat(e.target.value) })}
+                    className="accent-zinc-200 mt-2"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">X ({textLayer.position.x.toFixed(2)})</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={textLayer.position.x}
+                    onChange={(e) =>
+                      updateText({
+                        position: { ...textLayer.position, x: parseFloat(e.target.value) },
+                      })
+                    }
+                    className="accent-zinc-200 mt-2"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Y ({textLayer.position.y.toFixed(2)})</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={textLayer.position.y}
+                    onChange={(e) =>
+                      updateText({
+                        position: { ...textLayer.position, y: parseFloat(e.target.value) },
+                      })
+                    }
+                    className="accent-zinc-200 mt-2"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Scale ({textLayer.scale.toFixed(2)}×)</span>
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={2.5}
+                    step={0.05}
+                    value={textLayer.scale}
+                    onChange={(e) => updateText({ scale: parseFloat(e.target.value) })}
+                    className="accent-zinc-200"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Rotation ({textLayer.rotation}°)</span>
+                  <input
+                    type="range"
+                    min={-45}
+                    max={45}
+                    step={1}
+                    value={textLayer.rotation}
+                    onChange={(e) => updateText({ rotation: parseInt(e.target.value, 10) })}
+                    className="accent-zinc-200"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-zinc-400">Opacity ({Math.round(textLayer.opacity * 100)}%)</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={textLayer.opacity}
+                    onChange={(e) => updateText({ opacity: parseFloat(e.target.value) })}
+                    className="accent-zinc-200"
+                  />
+                </label>
+
+                <div className="flex items-end gap-2">
+                  {billboardConfig.layers.map((layer) => (
+                    <button
+                      key={layer.id}
+                      type="button"
+                      onClick={() =>
+                        applyBillboardConfig(
+                          setLayerVisibility(billboardConfig, layer.id, !layer.visible)
+                        )
+                      }
+                      className={`px-2 py-1 rounded border text-[11px] capitalize ${
+                        layer.visible
+                          ? 'border-zinc-600 bg-zinc-800 text-zinc-200'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-500'
+                      }`}
+                    >
+                      {layer.type}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {suggestions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-800">
+                  <span className="text-[11px] text-zinc-500 mr-1">Placement:</span>
+                  {suggestions.map((s) => (
+                    <button
+                      key={s.preset}
+                      type="button"
+                      onClick={() => updateText({ position: s.position, fontSize: s.fontSize })}
+                      className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-300"
+                    >
+                      {s.label} ({Math.round(s.estimatedVisibility * 100)}%)
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Playback + Mask Refinement */}
           <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col gap-3">
-            <div className="text-xs font-medium text-zinc-300">Playback</div>
-            <div className="flex items-center gap-3">
+            <div className="text-xs font-medium text-zinc-200">Playback &amp; Mask</div>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={!videoMeta}
                 onClick={() => void pipelineRef.current?.playback.togglePlay()}
-                className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-medium"
+                className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs"
               >
                 {playback.isPlaying ? 'Pause' : 'Play'}
               </button>
@@ -318,7 +632,7 @@ export default function BillboardWorkspace() {
                   pipelineRef.current?.resetProcessing();
                   void pipelineRef.current?.playback.restart(true);
                 }}
-                className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-medium"
+                className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs"
               >
                 Restart
               </button>
@@ -334,68 +648,53 @@ export default function BillboardWorkspace() {
               value={playback.currentTimeSec}
               disabled={!videoMeta}
               onChange={(e) => {
-                const t = parseFloat(e.target.value);
                 pipelineRef.current?.resetProcessing();
-                pipelineRef.current?.playback.seek(t);
+                pipelineRef.current?.playback.seek(parseFloat(e.target.value));
               }}
               className="w-full accent-zinc-200"
             />
-          </div>
-
-          {/* Mask Refinement Controls */}
-          <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <label className="flex flex-col gap-1.5 text-xs">
-              <div className="flex justify-between text-zinc-300">
-                <span>Confidence Threshold</span>
-                <span className="font-mono text-zinc-400">
-                  {config.confidenceThreshold.toFixed(2)}
-                </span>
+            <label className="flex flex-col gap-1 text-xs">
+              <div className="flex justify-between text-zinc-400">
+                <span>Threshold</span>
+                <span className="font-mono">{maskConfig.confidenceThreshold.toFixed(2)}</span>
               </div>
               <input
                 type="range"
                 min={0.05}
                 max={0.95}
                 step={0.01}
-                value={config.confidenceThreshold}
-                onChange={(e) =>
-                  updateConfigField('confidenceThreshold', parseFloat(e.target.value))
-                }
+                value={maskConfig.confidenceThreshold}
+                onChange={(e) => updateMaskField('confidenceThreshold', parseFloat(e.target.value))}
                 className="accent-zinc-200"
               />
             </label>
-
-            <label className="flex flex-col gap-1.5 text-xs">
-              <div className="flex justify-between text-zinc-300">
-                <span>Edge Feathering</span>
-                <span className="font-mono text-zinc-400">{config.featherRadius} px</span>
+            <label className="flex flex-col gap-1 text-xs">
+              <div className="flex justify-between text-zinc-400">
+                <span>Feathering</span>
+                <span className="font-mono">{maskConfig.featherRadius}px</span>
               </div>
               <input
                 type="range"
                 min={0}
                 max={10}
                 step={1}
-                value={config.featherRadius}
-                onChange={(e) => updateConfigField('featherRadius', parseInt(e.target.value, 10))}
+                value={maskConfig.featherRadius}
+                onChange={(e) => updateMaskField('featherRadius', parseInt(e.target.value, 10))}
                 className="accent-zinc-200"
               />
             </label>
-
-            <label className="flex flex-col gap-1.5 text-xs">
-              <div className="flex justify-between text-zinc-300">
-                <span>Temporal Smoothing</span>
-                <span className="font-mono text-zinc-400">
-                  {config.temporalSmoothing.toFixed(2)}
-                </span>
+            <label className="flex flex-col gap-1 text-xs">
+              <div className="flex justify-between text-zinc-400">
+                <span>Smoothing</span>
+                <span className="font-mono">{maskConfig.temporalSmoothing.toFixed(2)}</span>
               </div>
               <input
                 type="range"
                 min={0}
                 max={0.9}
                 step={0.05}
-                value={config.temporalSmoothing}
-                onChange={(e) =>
-                  updateConfigField('temporalSmoothing', parseFloat(e.target.value))
-                }
+                value={maskConfig.temporalSmoothing}
+                onChange={(e) => updateMaskField('temporalSmoothing', parseFloat(e.target.value))}
                 className="accent-zinc-200"
               />
             </label>

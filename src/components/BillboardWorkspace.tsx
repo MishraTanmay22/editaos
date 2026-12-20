@@ -351,7 +351,31 @@ export default function BillboardWorkspace() {
                   ref={videoRef}
                   src={videoMeta.objectUrl}
                   playsInline
-                  onLoadedData={() => {
+                  onLoadedData={(e) => {
+                    const video = e.currentTarget;
+                    // If the video starts on a pure-black fade-in frame (0,0,0), jump slightly forward for the preview
+                    if (video.currentTime === 0 && video.duration > 1.5 && video.videoWidth > 0) {
+                      const probe = document.createElement('canvas');
+                      probe.width = 32;
+                      probe.height = 18;
+                      const pctx = probe.getContext('2d');
+                      if (pctx) {
+                        pctx.drawImage(video, 0, 0, 32, 18);
+                        const pixels = pctx.getImageData(0, 0, 32, 18).data;
+                        let maxLuma = 0;
+                        for (let i = 0; i < pixels.length; i += 4) {
+                          const l = Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
+                          if (l > maxLuma) {
+                            maxLuma = l;
+                            break;
+                          }
+                        }
+                        if (maxLuma === 0) {
+                          video.currentTime = Math.min(1.0, video.duration * 0.05);
+                          return;
+                        }
+                      }
+                    }
                     void pipelineRef.current?.processCurrentFrame();
                   }}
                   onSeeked={() => {

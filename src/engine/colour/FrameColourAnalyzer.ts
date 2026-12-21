@@ -24,6 +24,7 @@ export interface VideoColourAnalysisResult extends ExtractedVideoColours {
   framesAccepted: number;
   framesRejectedFlat: number;
   framesSkippedLowBackground: number;
+  framesSkippedInvalidMask: number;
 }
 
 function isFlatOrBlackFrame(pixels: Uint8ClampedArray): boolean {
@@ -91,28 +92,51 @@ export function extractColoursFromAlignedFrames(
 ): ExtractedVideoColours {
   const frameBytes = sampleW * sampleH * 4;
   const maskBytes = sampleW * sampleH;
-  const combinedPixels = new Uint8ClampedArray(frames.length * frameBytes);
-  const hasAnyMask = masks.some((m) => m !== null && m.length === maskBytes);
-  const combinedMask = hasAnyMask ? new Uint8ClampedArray(frames.length * maskBytes) : undefined;
+  const hasAnyValidMask = masks.some((m) => m !== null && m.length === maskBytes);
 
-  frames.forEach((frame, idx) => {
-    combinedPixels.set(frame, idx * frameBytes);
+  // When mask-aware extraction is active, strictly EXCLUDE frames missing a valid mask
+  // so unmasked foreground pixels can NEVER contaminate the background palette.
+  const selectedIndices: number[] = [];
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i].length !== frameBytes) continue;
+    if (hasAnyValidMask) {
+      const m = masks[i];
+      if (!m || m.length !== maskBytes) continue;
+    }
+    selectedIndices.push(i);
+  }
+
+  if (selectedIndices.length === 0) {
+    return {
+      dominantBackground: '#101014',
+      secondaryBackground: '#1E2438',
+      highlight: '#F5F5F5',
+      shadow: '#08080A',
+      averageLuminance: 0.08,
+      palette: ['#101014', '#1E2438', '#F5F5F5'],
+      sampleCount: 0,
+    };
+  }
+
+  const combinedPixels = new Uint8ClampedArray(selectedIndices.length * frameBytes);
+  const combinedMask = hasAnyValidMask
+    ? new Uint8ClampedArray(selectedIndices.length * maskBytes)
+    : undefined;
+
+  selectedIndices.forEach((origIdx, outIdx) => {
+    combinedPixels.set(frames[origIdx], outIdx * frameBytes);
     if (combinedMask) {
-      const m = masks[idx];
-      if (m && m.length === maskBytes) {
-        combinedMask.set(m, idx * maskBytes);
-      }
-      // If a single frame lacked a mask, leaving zeros keeps its pixels eligible as background
+      combinedMask.set(masks[origIdx]!, outIdx * maskBytes);
     }
   });
 
   return extractBackgroundColours(
     combinedPixels,
     sampleW,
-    sampleH * frames.length,
+    sampleH * selectedIndices.length,
     combinedMask,
     combinedMask ? sampleW : 0,
-    combinedMask ? sampleH * frames.length : 0
+    combinedMask ? sampleH * selectedIndices.length : 0
   );
 }
 
@@ -175,6 +199,7 @@ export async function analyzeVideoRepresentativeColours(
     const validMasks: (Uint8ClampedArray | null)[] = [];
     let framesRejectedFlat = 0;
     let framesSkippedLowBackground = 0;
+    let framesSkippedInvalidMask = 0;
     let usedSegmentationMasks = false;
 
     for (const frac of sampleFractions) {
@@ -210,16 +235,29 @@ export async function analyzeVideoRepresentativeColours(
 
       let alignedMask: Uint8ClampedArray | null = null;
       if (opts.segmentFrame) {
-        const seg = opts.segmentFrame(canvas, targetTime * 1000);
-        if (seg && seg.width > 0 && seg.height > 0 && seg.confidence.length >= seg.width * seg.height) {
-          const { aligned, backgroundCoverage } = alignMaskToSample(seg, sampleW, sampleH);
-          if (backgroundCoverage < minBgCoverage) {
-            framesSkippedLowBackground++;
-            continue;
-          }
-          alignedMask = aligned;
-          usedSegmentationMasks = true;
+        let seg: FrameSegmentationMask | null = null;
+        try {
+          seg = opts.segmentFrame(canvas, targetTime * 1000);
+        } catch {
+          seg = null;
         }
+        if (
+          !seg ||
+          seg.width <= 0 ||
+          seg.height <= 0 ||
+          seg.confidence.length < seg.width * seg.height
+        ) {
+          // Never silently include unmasked frames when foreground-aware segmentation was requested
+          framesSkippedInvalidMask++;
+          continue;
+        }
+        const { aligned, backgroundCoverage } = alignMaskToSample(seg, sampleW, sampleH);
+        if (backgroundCoverage < minBgCoverage) {
+          framesSkippedLowBackground++;
+          continue;
+        }
+        alignedMask = aligned;
+        usedSegmentationMasks = true;
       }
 
       validPixels.push(new Uint8ClampedArray(data));
@@ -238,6 +276,7 @@ export async function analyzeVideoRepresentativeColours(
       framesAccepted: validPixels.length,
       framesRejectedFlat,
       framesSkippedLowBackground,
+      framesSkippedInvalidMask,
     };
   } catch {
     return null;

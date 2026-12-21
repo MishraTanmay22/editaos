@@ -126,6 +126,7 @@ export interface MotionGraphicLayer {
   maxValue?: number;
   values?: number[];
   startTimeSec: number;
+  endTimeSec?: number;
   durationSec: number;
 }
 

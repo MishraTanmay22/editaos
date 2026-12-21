@@ -29,6 +29,7 @@ import type {
   AnimationScope,
   AnimationTrack,
   EasingType,
+  Keyframe,
   MotionGraphicLayer,
   MotionGraphicType,
 } from '@/types/phase4';
@@ -87,10 +88,12 @@ interface Phase3ControlsProps {
   videoDurationSec: number;
   currentTimeSec: number;
   onSeek: (timeSec: number) => void;
-  graphicLayers: MotionGraphicLayer[];
-  onChangeGraphicLayers: (layers: MotionGraphicLayer[]) => void;
+  onReplayAnimation: (startSec: number) => void;
   animationTracks: AnimationTrack[];
   onChangeAnimationTracks: (tracks: AnimationTrack[]) => void;
+  onChangeLocks: (layerId: string, locks: PropertyLockKey[]) => void;
+  graphicLayers: MotionGraphicLayer[];
+  onChangeGraphicLayers: (layers: MotionGraphicLayer[]) => void;
 }
 
 export default function Phase3Controls({
@@ -113,19 +116,21 @@ export default function Phase3Controls({
   videoDurationSec,
   currentTimeSec,
   onSeek,
-  graphicLayers,
-  onChangeGraphicLayers,
+  onReplayAnimation,
   animationTracks,
   onChangeAnimationTracks,
+  onChangeLocks,
+  graphicLayers,
+  onChangeGraphicLayers,
 }: Phase3ControlsProps) {
   const [tab, setTab] = useState<EditorTab>('typography');
+  const [kfProperty, setKfProperty] = useState<AnimationTrack['property']>('x');
   const [fontSearch, setFontSearch] = useState('');
   const [fontCategory, setFontCategory] = useState<FontCategory | 'all'>('all');
   const [hexDraft, setHexDraft] = useState(activeLayer.color);
   const [isAnalyzingVideo, setIsAnalyzingVideo] = useState(false);
   const [colourAnalysisStatus, setColourAnalysisStatus] = useState<string | null>(null);
   const [sizingNote, setSizingNote] = useState<string | null>(null);
-  const [kfProperty, setKfProperty] = useState<AnimationTrack['property']>('x');
   const analysisReqRef = useRef(0);
 
   const [harmony, setHarmony] = useState<ColourHarmony>('high-contrast-editorial');
@@ -186,6 +191,7 @@ export default function Phase3Controls({
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
+      onChangeLocks(activeLayer.id, [...next]);
       return next;
     });
   };
@@ -217,6 +223,7 @@ export default function Phase3Controls({
       fontFamily: activeLayer.fontFamily,
       fontWeight: activeLayer.fontWeight,
       letterSpacing: activeLayer.letterSpacing,
+      lineHeight: activeLayer.lineHeight,
       strategy,
     });
     const updates: Partial<Omit<TextLayerConfig, 'id' | 'type'>> = {};
@@ -226,7 +233,7 @@ export default function Phase3Controls({
       updates.content = res.wrappedText;
     }
     onUpdateLayer(updates);
-    setSizingNote(`${res.framing} — ${res.reasoning}`);
+    setSizingNote(`${res.framing} — ${res.reasoning}${res.clipped ? ' (clipped at min size)' : ''}`);
   };
 
   return (
@@ -504,11 +511,47 @@ export default function Phase3Controls({
         </div>
       )}
 
-      {/* ANIMATION TAB (Phase 4 — 30 deterministic presets) */}
+      {/* ANIMATION TAB (Phase 4 — 30 deterministic presets + full timing & keyframes) */}
       {tab === 'animation' && (() => {
         const anim = activeLayer.animation ?? createDefaultAnimationConfig('smooth-fade', 0);
-        const updateAnim = (patch: Partial<typeof anim>) =>
-          onUpdateLayer({ animation: { ...anim, ...patch } });
+        const maxDur = Math.max(5, Math.ceil(videoDurationSec || 30));
+        const updateAnim = (patch: Partial<typeof anim>) => {
+          const merged = { ...anim, ...patch };
+          const start = Math.max(0, Math.min(maxDur, merged.startTimeSec));
+          const end = merged.endTimeSec !== undefined ? Math.max(start + 0.1, Math.min(maxDur, merged.endTimeSec)) : undefined;
+          const dur = Math.max(0.1, Math.min(end !== undefined ? end - start : maxDur, merged.durationSec));
+          const exitDur = Math.max(0, Math.min(end !== undefined ? Math.max(0, end - start - dur) : 10, merged.exitDurationSec));
+          onUpdateLayer({ animation: { ...merged, startTimeSec: start, endTimeSec: end, durationSec: dur, exitDurationSec: exitDur } });
+        };
+
+        const activeTrack = animationTracks.find((t) => t.layerId === activeLayer.id && t.property === kfProperty);
+        const trackKeyframes = [...(activeTrack?.keyframes ?? [])].sort((a, b) => a.timeSec - b.timeSec);
+        const upsertTrack = (nextKfs: Keyframe[]) => {
+          const sorted = [...nextKfs].sort((a, b) => a.timeSec - b.timeSec);
+          const others = animationTracks.filter((t) => !(t.layerId === activeLayer.id && t.property === kfProperty));
+          if (sorted.length === 0) {
+            onChangeAnimationTracks(others);
+          } else {
+            onChangeAnimationTracks([
+              ...others,
+              {
+                id: activeTrack?.id ?? `trk-${activeLayer.id}-${kfProperty}`,
+                layerId: activeLayer.id,
+                property: kfProperty,
+                keyframes: sorted,
+              },
+            ]);
+          }
+        };
+        const currentPropValue = (): number => {
+          if (kfProperty === 'x') return Number(activeLayer.position.x.toFixed(3));
+          if (kfProperty === 'y') return Number(activeLayer.position.y.toFixed(3));
+          if (kfProperty === 'scale') return Number(activeLayer.scale.toFixed(3));
+          if (kfProperty === 'rotation') return Number(activeLayer.rotation.toFixed(1));
+          return Number(activeLayer.opacity.toFixed(3));
+        };
+        const bez = anim.cubicBezier ?? [0.22, 1, 0.36, 1];
+
         return (
           <div className="flex flex-col gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -526,6 +569,15 @@ export default function Phase3Controls({
               </button>
               <button
                 type="button"
+                data-testid="replay-animation-btn"
+                onClick={() => onReplayAnimation(anim.startTimeSec)}
+                className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+              >
+                Replay
+              </button>
+              <button
+                type="button"
+                data-testid="reset-animation-btn"
                 onClick={() => onUpdateLayer({ animation: createDefaultAnimationConfig('smooth-fade', 0) })}
                 className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
               >
@@ -568,6 +620,7 @@ export default function Phase3Controls({
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Easing</span>
                 <select
+                  data-testid="animation-easing-select"
                   value={anim.easing}
                   onChange={(e) => updateAnim({ easing: e.target.value as EasingType })}
                   className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
@@ -591,6 +644,7 @@ export default function Phase3Controls({
                     ))}
                   </select>
                   <select
+                    data-testid="animation-scope-select"
                     value={anim.scope}
                     onChange={(e) => updateAnim({ scope: e.target.value as AnimationScope })}
                     className="flex-1 px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
@@ -603,6 +657,29 @@ export default function Phase3Controls({
               </label>
             </div>
 
+            {anim.easing === 'cubic-bezier' && (
+              <div className="grid grid-cols-4 gap-2 p-2 rounded border border-zinc-800 bg-zinc-950">
+                {(['x1', 'y1', 'x2', 'y2'] as const).map((lbl, idx) => (
+                  <label key={lbl} className="flex flex-col gap-0.5 text-[10px] text-zinc-400">
+                    <span>Bezier {lbl}</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={idx % 2 === 0 ? 0 : -1}
+                      max={idx % 2 === 0 ? 1 : 2}
+                      value={bez[idx]}
+                      onChange={(e) => {
+                        const nextBez: [number, number, number, number] = [...bez] as [number, number, number, number];
+                        nextBez[idx] = parseFloat(e.target.value) || 0;
+                        updateAnim({ cubicBezier: nextBez });
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Duration ({anim.durationSec.toFixed(2)}s)</span>
@@ -610,7 +687,7 @@ export default function Phase3Controls({
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Start ({anim.startTimeSec.toFixed(1)}s)</span>
-                <input type="range" min={0} max={Math.max(5, Math.round(videoDurationSec || 30))} step={0.1} value={Math.min(anim.startTimeSec, Math.max(5, videoDurationSec || 30))} onChange={(e) => updateAnim({ startTimeSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+                <input type="range" min={0} max={maxDur} step={0.1} value={Math.min(anim.startTimeSec, maxDur)} onChange={(e) => updateAnim({ startTimeSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400">Delay ({anim.delaySec.toFixed(2)}s)</span>
@@ -624,36 +701,56 @@ export default function Phase3Controls({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <label className="flex flex-col gap-1">
-                <span className="text-zinc-400">End ({anim.endTimeSec !== undefined ? `${anim.endTimeSec.toFixed(1)}s` : 'None'})</span>
+                <span className="text-zinc-400">End Time ({anim.endTimeSec !== undefined ? `${anim.endTimeSec.toFixed(1)}s` : 'End of video'})</span>
                 <input
+                  data-testid="animation-end-input"
+                  type="number"
+                  min={0}
+                  max={maxDur}
+                  step={0.1}
+                  placeholder="Optional"
+                  value={anim.endTimeSec ?? ''}
+                  onChange={(e) => updateAnim({ endTimeSec: e.target.value === '' ? undefined : parseFloat(e.target.value) })}
+                  className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400">Exit Duration ({anim.exitDurationSec.toFixed(2)}s)</span>
+                <input
+                  data-testid="animation-exit-input"
                   type="range"
                   min={0}
-                  max={Math.max(5, Math.round(videoDurationSec || 30))}
-                  step={0.1}
-                  value={anim.endTimeSec ?? Math.max(5, videoDurationSec || 30)}
-                  onChange={(e) => updateAnim({ endTimeSec: parseFloat(e.target.value) })}
+                  max={3}
+                  step={0.05}
+                  value={anim.exitDurationSec}
+                  onChange={(e) => updateAnim({ exitDurationSec: parseFloat(e.target.value) })}
                   className="accent-zinc-200"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-zinc-400">Exit Dur ({anim.exitDurationSec.toFixed(2)}s)</span>
-                <input type="range" min={0} max={3} step={0.05} value={anim.exitDurationSec} onChange={(e) => updateAnim({ exitDurationSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-zinc-400">Stagger ({anim.staggerSec.toFixed(2)}s)</span>
-                <input type="range" min={0} max={0.35} step={0.01} value={anim.staggerSec} onChange={(e) => updateAnim({ staggerSec: parseFloat(e.target.value) })} className="accent-zinc-200" />
+                <span className="text-zinc-400">Stagger ({anim.staggerSec.toFixed(2)}s/unit)</span>
+                <input
+                  data-testid="animation-stagger-input"
+                  type="range"
+                  min={0}
+                  max={0.5}
+                  step={0.01}
+                  value={anim.staggerSec}
+                  onChange={(e) => updateAnim({ staggerSec: parseFloat(e.target.value) })}
+                  className="accent-zinc-200"
+                />
               </label>
             </div>
 
-            {/* Keyframe Editor (wired live through BillboardPipeline -> BillboardCompositor) */}
-            <div className="flex flex-col gap-1.5 pt-2 border-t border-zinc-800">
+            {/* Keyframes Editor (Blocker 4) */}
+            <div className="pt-2 border-t border-zinc-800 flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-zinc-400">Keyframes:</span>
+                <span className="font-medium text-zinc-200">Keyframes</span>
                 <select
-                  aria-label="Keyframe property"
+                  data-testid="keyframe-property-select"
                   value={kfProperty}
                   onChange={(e) => setKfProperty(e.target.value as AnimationTrack['property'])}
-                  className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  className="px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
                 >
                   <option value="x">Position X</option>
                   <option value="y">Position Y</option>
@@ -665,100 +762,95 @@ export default function Phase3Controls({
                   type="button"
                   data-testid="add-keyframe-btn"
                   onClick={() => {
-                    const currentVal =
-                      kfProperty === 'x'
-                        ? activeLayer.position.x
-                        : kfProperty === 'y'
-                          ? activeLayer.position.y
-                          : kfProperty === 'scale'
-                            ? activeLayer.scale
-                            : kfProperty === 'rotation'
-                              ? activeLayer.rotation
-                              : activeLayer.opacity;
-                    const t = Math.round(currentTimeSec * 100) / 100;
-                    const existing = animationTracks.find(
-                      (tr) => tr.layerId === activeLayer.id && tr.property === kfProperty
-                    );
-                    const nextKf = { timeSec: t, value: currentVal, easing: anim.easing };
-                    if (existing) {
-                      onChangeAnimationTracks(
-                        animationTracks.map((tr) =>
-                          tr.id === existing.id
-                            ? {
-                                ...tr,
-                                keyframes: [
-                                  ...tr.keyframes.filter((k) => Math.abs(k.timeSec - t) > 0.01),
-                                  nextKf,
-                                ].sort((a, b) => a.timeSec - b.timeSec),
-                              }
-                            : tr
-                        )
-                      );
-                    } else {
-                      onChangeAnimationTracks([
-                        ...animationTracks,
-                        {
-                          id: `trk-${activeLayer.id}-${kfProperty}`,
-                          layerId: activeLayer.id,
-                          property: kfProperty,
-                          keyframes: [nextKf],
-                        },
-                      ]);
-                    }
+                    const t = Number(currentTimeSec.toFixed(2));
+                    const filtered = trackKeyframes.filter((k) => Math.abs(k.timeSec - t) > 0.01);
+                    upsertTrack([...filtered, { timeSec: t, value: currentPropValue(), easing: 'ease-in-out' }]);
                   }}
-                  className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-950 font-medium hover:bg-white text-[11px]"
+                  className="px-2 py-1 rounded bg-zinc-100 text-zinc-950 font-medium hover:bg-white"
                 >
-                  + KF @ {currentTimeSec.toFixed(1)}s
+                  + Keyframe @ {currentTimeSec.toFixed(2)}s
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeAnimationTracks(
-                      animationTracks.filter(
-                        (tr) => !(tr.layerId === activeLayer.id && tr.property === kfProperty)
-                      )
-                    )
-                  }
-                  className="px-2 py-0.5 rounded border border-zinc-700 bg-zinc-900 text-zinc-300 text-[11px]"
-                >
-                  Clear {kfProperty}
-                </button>
+                {trackKeyframes.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="clear-keyframes-btn"
+                    onClick={() => upsertTrack([])}
+                    className="px-2 py-1 rounded border border-red-800 bg-red-950/40 text-red-300"
+                  >
+                    Clear {kfProperty}
+                  </button>
+                )}
               </div>
-              {(() => {
-                const tr = animationTracks.find(
-                  (t) => t.layerId === activeLayer.id && t.property === kfProperty
-                );
-                if (!tr || tr.keyframes.length === 0) return null;
-                return (
-                  <div className="flex flex-wrap gap-1">
-                    {tr.keyframes.map((kf) => (
-                      <span
-                        key={kf.timeSec}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 font-mono text-[10px]"
+
+              {trackKeyframes.length === 0 ? (
+                <div className="text-[11px] text-zinc-500">
+                  No keyframes for {kfProperty}. Seek to a timestamp and click &ldquo;+ Keyframe&rdquo;.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto">
+                  {trackKeyframes.map((kf, idx) => (
+                    <div key={`${kfProperty}-${idx}`} className="flex flex-wrap items-center gap-1.5 p-1.5 rounded border border-zinc-800 bg-zinc-950">
+                      <label className="flex items-center gap-1 text-[10px] text-zinc-400">
+                        t(s)
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          max={maxDur}
+                          value={kf.timeSec}
+                          onChange={(e) => {
+                            const next = [...trackKeyframes];
+                            next[idx] = { ...kf, timeSec: Math.max(0, parseFloat(e.target.value) || 0) };
+                            upsertTrack(next);
+                          }}
+                          className="w-16 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[10px] text-zinc-400">
+                        val
+                        <input
+                          type="number"
+                          step={kfProperty === 'rotation' ? 1 : 0.05}
+                          value={kf.value}
+                          onChange={(e) => {
+                            const next = [...trackKeyframes];
+                            next[idx] = { ...kf, value: parseFloat(e.target.value) || 0 };
+                            upsertTrack(next);
+                          }}
+                          className="w-16 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100"
+                        />
+                      </label>
+                      <select
+                        value={kf.easing}
+                        onChange={(e) => {
+                          const next = [...trackKeyframes];
+                          next[idx] = { ...kf, easing: e.target.value as EasingType };
+                          upsertTrack(next);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100 text-[10px]"
                       >
-                        <button type="button" onClick={() => onSeek(kf.timeSec)} className="text-sky-300 hover:underline">
-                          {kf.timeSec.toFixed(1)}s: {kf.value.toFixed(2)}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onChangeAnimationTracks(
-                              animationTracks.map((t) =>
-                                t.id === tr.id
-                                  ? { ...t, keyframes: t.keyframes.filter((k) => k.timeSec !== kf.timeSec) }
-                                  : t
-                              )
-                            )
-                          }
-                          className="text-red-400"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                );
-              })()}
+                        {(['linear','ease-in','ease-out','ease-in-out','overshoot','elastic','bounce','spring','cubic-bezier'] as EasingType[]).map((es) => (
+                          <option key={es} value={es}>{es}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => onSeek(kf.timeSec)}
+                        className="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 text-[10px] text-zinc-200"
+                      >
+                        Go
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => upsertTrack(trackKeyframes.filter((_, i) => i !== idx))}
+                        className="px-1.5 py-0.5 rounded border border-red-800 bg-red-950/40 text-[10px] text-red-300"
+                      >
+                        Del
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         );
@@ -890,29 +982,65 @@ export default function Phase3Controls({
                         <input type="range" min={0.05} max={1} step={0.05} value={g.opacity} onChange={(e) => patchGraphic({ opacity: parseFloat(e.target.value) })} className="accent-zinc-300" />
                       </label>
                     </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] text-zinc-400">
+                      <label className="flex flex-col">
+                        Start (s)
+                        <input type="number" min={0} step={0.1} value={g.startTimeSec} onChange={(e) => patchGraphic({ startTimeSec: Math.max(0, parseFloat(e.target.value) || 0) })} className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                      </label>
+                      <label className="flex flex-col">
+                        End (s, opt)
+                        <input type="number" min={0} step={0.1} placeholder="∞" value={g.endTimeSec ?? ''} onChange={(e) => patchGraphic({ endTimeSec: e.target.value === '' ? undefined : Math.max(0, parseFloat(e.target.value) || 0) })} className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                      </label>
+                      <label className="flex flex-col">
+                        Anim Dur (s)
+                        <input type="number" min={0.1} step={0.1} value={g.durationSec} onChange={(e) => patchGraphic({ durationSec: Math.max(0.1, parseFloat(e.target.value) || 0.1) })} className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                      </label>
+                      <label className="flex flex-col">
+                        Layer Z-Index
+                        <input type="number" min={-10} max={20} step={1} value={g.zIndex} onChange={(e) => patchGraphic({ zIndex: parseInt(e.target.value, 10) || 1 })} className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                      </label>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
-                      <label className="flex items-center gap-1">
-                        Start
-                        <input type="number" step={0.1} min={0} value={g.startTimeSec} onChange={(e) => patchGraphic({ startTimeSec: Math.max(0, parseFloat(e.target.value) || 0) })} className="w-12 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
-                      </label>
-                      <label className="flex items-center gap-1">
-                        Dur
-                        <input type="number" step={0.1} min={0.1} value={g.durationSec} onChange={(e) => patchGraphic({ durationSec: Math.max(0.1, parseFloat(e.target.value) || 0.5) })} className="w-12 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
-                      </label>
-                      {g.type === 'gradient-bg' && (
-                        <input type="color" value={g.secondaryColor ?? '#09090B'} onChange={(e) => patchGraphic({ secondaryColor: e.target.value })} className="w-6 h-4 rounded bg-zinc-900 border border-zinc-700" />
+                      {(g.type === 'gradient-bg' || g.type === 'info-card' || g.type === 'glass-panel' || g.type === 'progress-bar') && (
+                        <label className="flex items-center gap-1">
+                          2nd Colour
+                          <input type="color" value={g.secondaryColor ?? '#09090B'} onChange={(e) => patchGraphic({ secondaryColor: e.target.value })} className="w-6 h-5 rounded bg-zinc-900 border border-zinc-700" />
+                        </label>
                       )}
                       {(g.type === 'info-card' || g.type === 'glass-panel' || g.type === 'counter') && (
-                        <input type="text" placeholder="Label" value={g.label ?? ''} onChange={(e) => patchGraphic({ label: e.target.value })} className="w-20 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
+                        <label className="flex items-center gap-1">
+                          Label
+                          <input type="text" value={g.label ?? ''} onChange={(e) => patchGraphic({ label: e.target.value })} className="w-24 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                        </label>
                       )}
                       {(g.type === 'counter' || g.type === 'progress-bar') && (
                         <>
-                          <input type="number" placeholder="Val" value={g.value ?? 100} onChange={(e) => patchGraphic({ value: parseFloat(e.target.value) || 0 })} className="w-12 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
-                          <input type="number" placeholder="Max" value={g.maxValue ?? 100} onChange={(e) => patchGraphic({ maxValue: Math.max(1, parseFloat(e.target.value) || 100) })} className="w-12 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
+                          <label className="flex items-center gap-1">
+                            Value
+                            <input type="number" value={g.value ?? 100} onChange={(e) => patchGraphic({ value: parseFloat(e.target.value) || 0 })} className="w-16 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                          </label>
+                          <label className="flex items-center gap-1">
+                            Max
+                            <input type="number" min={1} value={g.maxValue ?? 100} onChange={(e) => patchGraphic({ maxValue: Math.max(1, parseFloat(e.target.value) || 1) })} className="w-16 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100" />
+                          </label>
                         </>
                       )}
                       {g.type === 'bar-chart' && (
-                        <input type="text" placeholder="0.3,0.7,0.5,0.9" value={(g.values ?? [0.4, 0.7, 0.55, 0.9]).join(',')} onChange={(e) => patchGraphic({ values: e.target.value.split(',').map((s) => Math.max(0.05, Math.min(1, parseFloat(s.trim()) || 0.5))) })} className="w-28 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200" />
+                        <label className="flex items-center gap-1 flex-1">
+                          Data (0-1 CSV)
+                          <input
+                            type="text"
+                            value={(g.values ?? [0.4, 0.7, 0.55, 0.9]).join(', ')}
+                            onChange={(e) => {
+                              const nums = e.target.value
+                                .split(',')
+                                .map((s) => parseFloat(s.trim()))
+                                .filter((n) => Number.isFinite(n));
+                              if (nums.length > 0) patchGraphic({ values: nums });
+                            }}
+                            className="flex-1 px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100"
+                          />
+                        </label>
                       )}
                     </div>
                   </div>

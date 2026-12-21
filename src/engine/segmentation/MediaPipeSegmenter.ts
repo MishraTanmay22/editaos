@@ -72,7 +72,7 @@ export class MediaPipeSegmenter implements SegmentationEngine {
   }
 
   public segmentFrame(
-    frame: ImageBitmap | HTMLVideoElement,
+    frame: ImageBitmap | HTMLVideoElement | HTMLCanvasElement,
     timestampMs: number
   ): RawSegmentationMask | null {
     if (!this.segmenter) {
@@ -138,8 +138,8 @@ export class MediaPipeSegmenter implements SegmentationEngine {
   }
 
   private toSegmenterInput(
-    frame: ImageBitmap | HTMLVideoElement
-  ): ImageBitmap | HTMLVideoElement | OffscreenCanvas | ImageData {
+    frame: ImageBitmap | HTMLVideoElement | HTMLCanvasElement
+  ): ImageBitmap | HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageData {
     // Only read back to ImageData on CPU backend; on GPU keep ImageBitmap/video directly to avoid readback stalls
     if (
       this.backend === 'CPU' &&

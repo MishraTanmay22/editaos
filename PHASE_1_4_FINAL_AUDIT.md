@@ -31,11 +31,14 @@ Status legend: `IMPLEMENTED AND VERIFIED` | `IMPLEMENTED BUT UNVERIFIED` | `PART
 | 4 | Physical hardware GPU 30 FPS benchmark | IMPLEMENTED BUT UNVERIFIED | Benchmarked in headless Chrome SwiftShader (`Seg 17.4ms / Mask 3.9ms / Comp 1.3ms`, `5 FPS` software); physical GPU testing depends on end-user machine |
 | 4 | Full visual timeline curve editor UI | PARTIALLY IMPLEMENTED | Scheduled for Phase 7 dedicated timeline phase (runtime keyframe evaluator & schema ready now) |
 
+> **Updated after blocker clearance:** See `PHASE_1_4_BLOCKER_CLEARANCE.md` for full status of Blockers 1–10 (including corrections to prior overstatements on Blockers 1, 2, 3, 7, 8, and 10).
+
 ## 2. Automated Verification Summary
 
-- `npm test`: **14/14 files, 39/39 unit tests passed**
+- `npm test`: **15/15 files, 45/45 unit tests passed**
 - `npm run typecheck`: `0` errors
 - `npm run lint`: `0` errors
 - `npm run build`: Passed (`next build`)
+- `npm run test:e2e`: **1/1 passed** (`e2e/billboard.spec.ts`, `7.6s`)
 
 Phase 5 has **not** been started.

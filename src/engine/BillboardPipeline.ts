@@ -11,7 +11,7 @@ import { inspectSubjectBounds } from './geometry/SubjectBounds';
 import { getPlacementSuggestions } from './geometry/PlacementEngine';
 import { extractBackgroundColours } from './colour/ColourExtractor';
 import { analyzeVideoRepresentativeColours } from './colour/FrameColourAnalyzer';
-import type { ExtractedVideoColours } from '@/types/phase3';
+import type { ExtractedVideoColours, PropertyLockKey } from '@/types/phase3';
 import type { AnimationTrack, MotionGraphicLayer } from '@/types/phase4';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
@@ -82,6 +82,7 @@ export class BillboardPipeline {
   private billboardConfig: BillboardConfig = createDefaultBillboardConfig();
   private graphicLayers: MotionGraphicLayer[] = [];
   private animationTracks: AnimationTrack[] = [];
+  private propertyLocks: Record<string, PropertyLockKey[]> = {};
   private callbacks: PipelineCallbacks;
   private unsubPlayback: (() => void) | null = null;
   private disposed = false;
@@ -238,6 +239,11 @@ export class BillboardPipeline {
     return this.animationTracks;
   }
 
+  public setPropertyLocks(layerId: string, locks: PropertyLockKey[]): void {
+    this.propertyLocks = { ...this.propertyLocks, [layerId]: locks };
+    this.rerenderLastPair();
+  }
+
   public extractCurrentFrameColours(): ExtractedVideoColours | null {
     if (!this.lastPair) return null;
     const sampleW = 128;
@@ -259,33 +265,18 @@ export class BillboardPipeline {
     );
   }
 
-  public async analyzeRepresentativeVideoColours(
-    signal?: AbortSignal
-  ): Promise<ExtractedVideoColours | null> {
+  public async analyzeRepresentativeVideoColours(signal?: AbortSignal): Promise<ExtractedVideoColours | null> {
     const meta = this.videoSource.getMetadata();
     if (!meta?.objectUrl) {
       return this.extractCurrentFrameColours();
     }
     const seg = this.segmenter;
-    let syntheticTs = Math.floor(performance.now()) + 1000000;
     const multi = await analyzeVideoRepresentativeColours(meta.objectUrl, {
       signal,
-      segmentSample: seg
-        ? (canvas) => {
-            try {
-              const raw = seg.segmentFrame(
-                canvas as unknown as ImageBitmap,
-                syntheticTs++
-              );
-              if (!raw) return null;
-              const mask = new Uint8ClampedArray(raw.width * raw.height);
-              for (let i = 0; i < mask.length; i++) {
-                mask[i] = raw.confidence[i] >= 0.5 ? 255 : 0;
-              }
-              return { width: raw.width, height: raw.height, mask };
-            } catch {
-              return null;
-            }
+      segmentFrame: seg
+        ? (canvas, timestampMs) => {
+            const raw = seg.segmentFrame(canvas, timestampMs);
+            return raw ? { confidence: raw.confidence, width: raw.width, height: raw.height } : null;
           }
         : undefined,
     });
@@ -305,6 +296,7 @@ export class BillboardPipeline {
       config: this.billboardConfig,
       graphicLayers: this.graphicLayers,
       animationTracks: this.animationTracks,
+      propertyLocks: this.propertyLocks,
       timestampSec: this.lastPair.timestampMs / 1000,
       onFontLoaded: () => {
         this.rerenderLastPair();

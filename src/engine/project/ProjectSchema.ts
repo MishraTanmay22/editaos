@@ -80,6 +80,7 @@ export const motionGraphicLayerSchema = z.object({
   maxValue: z.number().finite().optional(),
   values: z.array(z.number().finite()).optional(),
   startTimeSec: z.number().finite().min(0),
+  endTimeSec: z.number().finite().min(0).optional(),
   durationSec: z.number().finite().min(0.05),
 });
 

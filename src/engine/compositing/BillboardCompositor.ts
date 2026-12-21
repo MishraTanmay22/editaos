@@ -12,6 +12,9 @@ import {
   type TextLayerConfig,
 } from '@/types/billboard';
 import type { MotionGraphicLayer } from '@/types/phase4';
+import type { PropertyLockKey } from '@/types/phase3';
+import type { AnimationTrack } from '@/types/phase4';
+import { evaluateKeyframeTracks } from '@/engine/animation/KeyframeEvaluator';
 
 export interface CompositeFrameInput {
   targetCanvas: HTMLCanvasElement;
@@ -23,6 +26,8 @@ export interface CompositeFrameInput {
   maskHeight: number;
   config: BillboardConfig;
   graphicLayers?: MotionGraphicLayer[];
+  animationTracks?: AnimationTrack[];
+  propertyLocks?: Record<string, PropertyLockKey[]>;
   timestampSec?: number;
   onFontLoaded?: () => void;
 }
@@ -116,28 +121,55 @@ export class BillboardCompositor {
     }
 
     const ts = input.timestampSec ?? 0;
+    const allTracks = input.animationTracks ?? [];
+    const resolveLayerWithKeyframes = (layer: TextLayerConfig): TextLayerConfig => {
+      if (allTracks.length === 0) return layer;
+      const overrides = evaluateKeyframeTracks(allTracks, layer.id, ts);
+      if (
+        overrides.x === undefined &&
+        overrides.y === undefined &&
+        overrides.scale === undefined &&
+        overrides.rotation === undefined &&
+        overrides.opacity === undefined
+      ) {
+        return layer;
+      }
+      const locked = new Set(input.propertyLocks?.[layer.id] ?? []);
+      const posLocked = locked.has('position');
+      return {
+        ...layer,
+        position: {
+          x: !posLocked && overrides.x !== undefined ? overrides.x : layer.position.x,
+          y: !posLocked && overrides.y !== undefined ? overrides.y : layer.position.y,
+        },
+        scale: overrides.scale !== undefined ? overrides.scale : layer.scale,
+        rotation: !locked.has('rotation') && overrides.rotation !== undefined ? overrides.rotation : layer.rotation,
+        opacity: overrides.opacity !== undefined ? Math.max(0, Math.min(1, overrides.opacity)) : layer.opacity,
+      };
+    };
+
     const allGraphics = input.graphicLayers ?? [];
-    const behindGraphics = allGraphics.filter((g) => g.visible && g.zIndex <= fgZ);
-    const frontGraphics = allGraphics.filter((g) => g.visible && g.zIndex > fgZ);
+    const behindItems: Array<{ z: number; kind: 'gfx' | 'txt'; gfx?: MotionGraphicLayer; txt?: TextLayerConfig }> = [
+      ...allGraphics.filter((g) => g.visible && g.zIndex <= fgZ).map((gfx) => ({ z: gfx.zIndex, kind: 'gfx' as const, gfx })),
+      ...sortedLayers
+        .filter((l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible)
+        .map((txt) => ({ z: txt.zIndex, kind: 'txt' as const, txt })),
+    ].sort((a, b) => a.z - b.z);
 
-    // 1.5. Draw motion graphic primitives positioned BEHIND foreground
-    for (const g of behindGraphics) {
-      renderMotionGraphic(baseCtx, g, width, height, ts);
-    }
-
-    // 2. Draw text layers positioned BEHIND foreground using bounded cache
-    const behindTexts = sortedLayers.filter(
-      (l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible
-    );
-    for (const textLayer of behindTexts) {
-      const cached = this.textRenderer.getCachedLayerCanvas(
-        textLayer,
-        width,
-        height,
-        input.onFontLoaded,
-        ts
-      );
-      baseCtx.drawImage(cached, 0, 0);
+    // 1.5 & 2. Draw behind graphics and text layers in unified zIndex order
+    for (const item of behindItems) {
+      if (item.kind === 'gfx' && item.gfx) {
+        renderMotionGraphic(baseCtx, item.gfx, width, height, ts);
+      } else if (item.kind === 'txt' && item.txt) {
+        const cached = this.textRenderer.getCachedLayerCanvas(
+          resolveLayerWithKeyframes(item.txt),
+          width,
+          height,
+          input.onFontLoaded,
+          ts
+        );
+        baseCtx.drawImage(cached, 0, 0);
+      }
     }
 
     // 3. Composite foreground person above base (video + behind texts/graphics)
@@ -148,9 +180,11 @@ export class BillboardCompositor {
       input.maskWidth > 0 &&
       input.maskHeight > 0;
 
-    const frontTexts = sortedLayers.filter(
-      (l): l is TextLayerConfig => l.type === 'text' && l.zIndex > fgZ && l.visible
-    );
+    const frontTexts = sortedLayers
+      .filter((l): l is TextLayerConfig => l.type === 'text' && l.zIndex > fgZ && l.visible)
+      .map(resolveLayerWithKeyframes);
+
+    const frontGraphics = allGraphics.filter((g) => g.visible && g.zIndex > fgZ);
 
     const usedWebGL = this.tryRenderWebGL2(
       input.targetCanvas,
@@ -165,22 +199,27 @@ export class BillboardCompositor {
     );
 
     if (usedWebGL) {
-      // Composite any front-of-subject graphics and text over the accelerated WebGL2 frame
-      if (frontGraphics.length > 0 || frontTexts.length > 0) {
+      // Composite any front-of-subject graphics and text in unified zIndex order
+      const frontItems = [
+        ...frontGraphics.map((gfx) => ({ z: gfx.zIndex, kind: 'gfx' as const, gfx })),
+        ...frontTexts.map((txt) => ({ z: txt.zIndex, kind: 'txt' as const, txt })),
+      ].sort((a, b) => a.z - b.z);
+      if (frontItems.length > 0) {
         const ctx = input.targetCanvas.getContext('2d');
         if (ctx) {
-          for (const g of frontGraphics) {
-            renderMotionGraphic(ctx, g, width, height, ts);
-          }
-          for (const textLayer of frontTexts) {
-            const cached = this.textRenderer.getCachedLayerCanvas(
-              textLayer,
-              width,
-              height,
-              input.onFontLoaded,
-              ts
-            );
-            ctx.drawImage(cached, 0, 0);
+          for (const item of frontItems) {
+            if (item.kind === 'gfx') {
+              renderMotionGraphic(ctx, item.gfx, width, height, ts);
+            } else {
+              const cached = this.textRenderer.getCachedLayerCanvas(
+                item.txt,
+                width,
+                height,
+                input.onFontLoaded,
+                ts
+              );
+              ctx.drawImage(cached, 0, 0);
+            }
           }
         }
       }

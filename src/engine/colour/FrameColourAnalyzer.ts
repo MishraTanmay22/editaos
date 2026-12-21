@@ -1,6 +1,31 @@
 import type { ExtractedVideoColours } from '@/types/phase3';
 import { extractBackgroundColours } from './ColourExtractor';
 
+export interface FrameSegmentationMask {
+  confidence: Float32Array;
+  width: number;
+  height: number;
+}
+
+export interface AnalyzeVideoColourOptions {
+  sampleFractions?: readonly number[];
+  segmentFrame?: (
+    canvas: HTMLCanvasElement,
+    timestampMs: number
+  ) => FrameSegmentationMask | null;
+  signal?: AbortSignal;
+  /** Minimum fraction of pixels that must remain background (0..1) */
+  minBackgroundCoverage?: number;
+}
+
+export interface VideoColourAnalysisResult extends ExtractedVideoColours {
+  usedSegmentationMasks: boolean;
+  framesSampled: number;
+  framesAccepted: number;
+  framesRejectedFlat: number;
+  framesSkippedLowBackground: number;
+}
+
 function isFlatOrBlackFrame(pixels: Uint8ClampedArray): boolean {
   let sum = 0;
   let sumSq = 0;
@@ -22,15 +47,94 @@ function isFlatOrBlackFrame(pixels: Uint8ClampedArray): boolean {
 }
 
 /**
- * Multi-frame representative video colour analyzer.
+ * Align a float confidence mask (0..1) to target (dstW, dstH) as uint8 (0..255).
+ * Returns both the aligned mask and the background pixel fraction (0..1).
+ */
+export function alignMaskToSample(
+  mask: FrameSegmentationMask,
+  dstW: number,
+  dstH: number,
+  threshold = 0.5
+): { aligned: Uint8ClampedArray; backgroundCoverage: number } {
+  const aligned = new Uint8ClampedArray(dstW * dstH);
+  let bgCount = 0;
+  const xRatio = mask.width / dstW;
+  const yRatio = mask.height / dstH;
+
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(mask.height - 1, Math.floor(y * yRatio)) * mask.width;
+    const dy = y * dstW;
+    for (let x = 0; x < dstW; x++) {
+      const conf = mask.confidence[sy + Math.min(mask.width - 1, Math.floor(x * xRatio))];
+      const clamped = Number.isFinite(conf) ? Math.max(0, Math.min(1, conf)) : 0;
+      const byteVal = clamped >= threshold ? Math.max(128, Math.round(clamped * 255)) : Math.min(127, Math.round(clamped * 255));
+      aligned[dy + x] = byteVal;
+      if (byteVal < 128) bgCount++;
+    }
+  }
+
+  return {
+    aligned,
+    backgroundCoverage: dstW * dstH > 0 ? bgCount / (dstW * dstH) : 0,
+  };
+}
+
+/**
+ * Jointly extract background colours from already-aligned frames and optional
+ * corresponding foreground segmentation masks (exported for unit/regression testing).
+ */
+export function extractColoursFromAlignedFrames(
+  frames: readonly Uint8ClampedArray[],
+  masks: readonly (Uint8ClampedArray | null)[],
+  sampleW: number,
+  sampleH: number
+): ExtractedVideoColours {
+  const frameBytes = sampleW * sampleH * 4;
+  const maskBytes = sampleW * sampleH;
+  const combinedPixels = new Uint8ClampedArray(frames.length * frameBytes);
+  const hasAnyMask = masks.some((m) => m !== null && m.length === maskBytes);
+  const combinedMask = hasAnyMask ? new Uint8ClampedArray(frames.length * maskBytes) : undefined;
+
+  frames.forEach((frame, idx) => {
+    combinedPixels.set(frame, idx * frameBytes);
+    if (combinedMask) {
+      const m = masks[idx];
+      if (m && m.length === maskBytes) {
+        combinedMask.set(m, idx * maskBytes);
+      }
+      // If a single frame lacked a mask, leaving zeros keeps its pixels eligible as background
+    }
+  });
+
+  return extractBackgroundColours(
+    combinedPixels,
+    sampleW,
+    sampleH * frames.length,
+    combinedMask,
+    combinedMask ? sampleW : 0,
+    combinedMask ? sampleH * frames.length : 0
+  );
+}
+
+/**
+ * Foreground-aware multi-frame representative video colour analyzer.
  * Samples frames across the timeline, rejects black fade-ins and flat title cards,
- * and aggregates representative background colours locally via a temporary video element.
+ * generates aligned foreground segmentation masks via the provided local segmenter,
+ * excludes foreground pixels from quantization, and supports AbortSignal cancellation.
  */
 export async function analyzeVideoRepresentativeColours(
   objectUrl: string,
-  sampleFractions: readonly number[] = [0.1, 0.25, 0.4, 0.6, 0.75]
-): Promise<ExtractedVideoColours | null> {
+  optionsOrFractions: AnalyzeVideoColourOptions | readonly number[] = [0.1, 0.25, 0.4, 0.6, 0.75]
+): Promise<VideoColourAnalysisResult | null> {
   if (typeof document === 'undefined') return null;
+
+  const opts: AnalyzeVideoColourOptions = Array.isArray(optionsOrFractions)
+    ? { sampleFractions: optionsOrFractions }
+    : (optionsOrFractions as AnalyzeVideoColourOptions);
+  const sampleFractions = opts.sampleFractions ?? [0.1, 0.25, 0.4, 0.6, 0.75];
+  const minBgCoverage = opts.minBackgroundCoverage ?? 0.08;
+
+  if (opts.signal?.aborted) return null;
 
   const probe = document.createElement('video');
   probe.muted = true;
@@ -48,47 +152,95 @@ export async function analyzeVideoRepresentativeColours(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      probe.onloadedmetadata = () => resolve();
-      probe.onerror = () => reject(new Error('Failed to load video for colour analysis'));
+      const onAbort = () => reject(new Error('Colour analysis cancelled'));
+      if (opts.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      probe.onloadedmetadata = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      probe.onerror = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        reject(new Error('Failed to load video for colour analysis'));
+      };
     });
 
     const duration = probe.duration;
     if (!Number.isFinite(duration) || duration <= 0) return null;
 
     const validPixels: Uint8ClampedArray[] = [];
+    const validMasks: (Uint8ClampedArray | null)[] = [];
+    let framesRejectedFlat = 0;
+    let framesSkippedLowBackground = 0;
+    let usedSegmentationMasks = false;
+
     for (const frac of sampleFractions) {
+      if (opts.signal?.aborted) return null;
+
       const targetTime = Math.max(0, Math.min(duration - 0.05, duration * frac));
       probe.currentTime = targetTime;
       const seekOk = await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), 3000);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve(false);
+        };
+        opts.signal?.addEventListener('abort', onAbort, { once: true });
         probe.addEventListener(
           'seeked',
           () => {
             clearTimeout(timer);
+            opts.signal?.removeEventListener('abort', onAbort);
             resolve(true);
           },
           { once: true }
         );
       });
-      if (!seekOk) continue;
+      if (!seekOk || opts.signal?.aborted) continue;
+
       ctx.drawImage(probe, 0, 0, sampleW, sampleH);
       const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
-      if (!isFlatOrBlackFrame(data)) {
-        validPixels.push(new Uint8ClampedArray(data));
+      if (isFlatOrBlackFrame(data)) {
+        framesRejectedFlat++;
+        continue;
       }
+
+      let alignedMask: Uint8ClampedArray | null = null;
+      if (opts.segmentFrame) {
+        const seg = opts.segmentFrame(canvas, targetTime * 1000);
+        if (seg && seg.width > 0 && seg.height > 0 && seg.confidence.length >= seg.width * seg.height) {
+          const { aligned, backgroundCoverage } = alignMaskToSample(seg, sampleW, sampleH);
+          if (backgroundCoverage < minBgCoverage) {
+            framesSkippedLowBackground++;
+            continue;
+          }
+          alignedMask = aligned;
+          usedSegmentationMasks = true;
+        }
+      }
+
+      validPixels.push(new Uint8ClampedArray(data));
+      validMasks.push(alignedMask);
     }
 
-    if (validPixels.length === 0) {
+    if (validPixels.length === 0 || opts.signal?.aborted) {
       return null;
     }
 
-    // Concatenate valid representative frames vertically for joint background quantization
-    const combined = new Uint8ClampedArray(validPixels.length * sampleW * sampleH * 4);
-    validPixels.forEach((frame, idx) => {
-      combined.set(frame, idx * sampleW * sampleH * 4);
-    });
-
-    return extractBackgroundColours(combined, sampleW, sampleH * validPixels.length);
+    const base = extractColoursFromAlignedFrames(validPixels, validMasks, sampleW, sampleH);
+    return {
+      ...base,
+      usedSegmentationMasks,
+      framesSampled: sampleFractions.length,
+      framesAccepted: validPixels.length,
+      framesRejectedFlat,
+      framesSkippedLowBackground,
+    };
+  } catch {
+    return null;
   } finally {
     probe.removeAttribute('src');
     probe.load();

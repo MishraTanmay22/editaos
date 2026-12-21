@@ -14,6 +14,7 @@ export function renderMotionGraphic(
 ): void {
   if (!layer.visible || layer.opacity <= 0) return;
   if (currentTimeSec < layer.startTimeSec) return;
+  if (layer.endTimeSec !== undefined && currentTimeSec > layer.endTimeSec) return;
   const dur = Math.max(0.1, layer.durationSec);
   const rawT = Math.max(0, Math.min(1, (currentTimeSec - layer.startTimeSec) / dur));
   const p = applyEasing(rawT, 'ease-out');

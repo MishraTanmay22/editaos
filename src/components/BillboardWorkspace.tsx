@@ -11,7 +11,9 @@ import {
   setTextLayerOrder,
   updateTextLayer,
 } from '@/engine/billboard/BillboardConfig';
-import type { MotionGraphicLayer } from '@/types/phase4';
+import type { AnimationTrack, MotionGraphicLayer } from '@/types/phase4';
+import type { PropertyLockKey } from '@/types/phase3';
+import { reelicProjectSchema } from '@/engine/project/ProjectSchema';
 import Phase3Controls from './editor/Phase3Controls';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -58,6 +60,8 @@ export default function BillboardWorkspace() {
   const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
   const [subjectBounds, setSubjectBounds] = useState<SubjectBounds | null>(null);
   const [graphicLayers, setGraphicLayers] = useState<MotionGraphicLayer[]>([]);
+  const [animationTracks, setAnimationTracks] = useState<AnimationTrack[]>([]);
+  const projectInputRef = useRef<HTMLInputElement | null>(null);
 
   const [maskConfig, setMaskConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
   const [billboardConfig, setBillboardConfig] = useState<BillboardConfig>(() =>
@@ -545,12 +549,102 @@ export default function BillboardWorkspace() {
                 videoWidth={videoMeta?.width ?? 1280}
                 videoHeight={videoMeta?.height ?? 720}
                 videoDurationSec={videoMeta?.durationSec ?? 30}
+                currentTimeSec={playback.currentTimeSec}
+                onSeek={(t) => {
+                  pipelineRef.current?.resetProcessing();
+                  pipelineRef.current?.playback.seek(t);
+                }}
+                onReplayAnimation={(startSec) => {
+                  pipelineRef.current?.resetProcessing();
+                  pipelineRef.current?.playback.seek(startSec);
+                  void pipelineRef.current?.playback.togglePlay();
+                }}
+                animationTracks={animationTracks}
+                onChangeAnimationTracks={(nextTracks) => {
+                  setAnimationTracks(nextTracks);
+                  pipelineRef.current?.setAnimationTracks(nextTracks);
+                }}
+                onChangeLocks={(layerId, nextLocks: PropertyLockKey[]) => {
+                  pipelineRef.current?.setPropertyLocks(layerId, nextLocks);
+                }}
                 graphicLayers={graphicLayers}
                 onChangeGraphicLayers={(nextLayers) => {
                   setGraphicLayers(nextLayers);
                   pipelineRef.current?.setGraphicLayers(nextLayers);
                 }}
               />
+              <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/40 text-[11px]">
+                <span className="text-zinc-500">Project:</span>
+                <button
+                  type="button"
+                  data-testid="save-project-btn"
+                  onClick={() => {
+                    const project = {
+                      schemaVersion: 1 as const,
+                      projectId: `proj-${Date.now()}`,
+                      activeSkill: 'billboard' as const,
+                      revision: 1,
+                      mediaAssets: videoMeta
+                        ? [
+                            {
+                              id: 'asset-main',
+                              name: videoMeta.name,
+                              width: videoMeta.width,
+                              height: videoMeta.height,
+                              durationSec: videoMeta.durationSec,
+                              mimeType: videoMeta.mimeType || 'video/mp4',
+                            },
+                          ]
+                        : [],
+                      billboard: billboardConfig,
+                      animationTracks,
+                      graphicLayers,
+                    };
+                    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `reelic-billboard-${Date.now()}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="px-2 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+                >
+                  Save JSON
+                </button>
+                <input
+                  ref={projectInputRef}
+                  type="file"
+                  accept="application/json"
+                  data-testid="load-project-input"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const raw = JSON.parse(await file.text());
+                      const parsed = reelicProjectSchema.parse(raw);
+                      applyBillboardConfig(parsed.billboard as BillboardConfig);
+                      setAnimationTracks(parsed.animationTracks as AnimationTrack[]);
+                      pipelineRef.current?.setAnimationTracks(parsed.animationTracks as AnimationTrack[]);
+                      setGraphicLayers(parsed.graphicLayers as MotionGraphicLayer[]);
+                      pipelineRef.current?.setGraphicLayers(parsed.graphicLayers as MotionGraphicLayer[]);
+                      setErrorMsg(null);
+                    } catch (err) {
+                      setErrorMsg(`Invalid project file: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="load-project-btn"
+                  onClick={() => projectInputRef.current?.click()}
+                  className="px-2 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+                >
+                  Load JSON
+                </button>
+              </div>
               {suggestions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/40">
                   <span className="text-[11px] text-zinc-500 mr-1">Placement:</span>

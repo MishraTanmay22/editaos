@@ -1,6 +1,7 @@
 import { TextRenderer } from '@/engine/typography/TextRenderer';
 import { MaskProcessor } from '@/engine/segmentation/MaskProcessor';
 import { renderMotionGraphic } from '@/engine/motion/MotionPrimitives';
+import { evaluateKeyframeTracks } from '@/engine/animation/KeyframeEvaluator';
 import {
   BILLBOARD_FRAGMENT_SHADER,
   BILLBOARD_VERTEX_SHADER,
@@ -11,7 +12,7 @@ import {
   type RenderingBackend,
   type TextLayerConfig,
 } from '@/types/billboard';
-import type { MotionGraphicLayer } from '@/types/phase4';
+import type { AnimationTrack, MotionGraphicLayer } from '@/types/phase4';
 
 export interface CompositeFrameInput {
   targetCanvas: HTMLCanvasElement;
@@ -23,6 +24,7 @@ export interface CompositeFrameInput {
   maskHeight: number;
   config: BillboardConfig;
   graphicLayers?: MotionGraphicLayer[];
+  animationTracks?: AnimationTrack[];
   timestampSec?: number;
   onFontLoaded?: () => void;
 }
@@ -116,6 +118,31 @@ export class BillboardCompositor {
     }
 
     const ts = input.timestampSec ?? 0;
+    const tracks = input.animationTracks ?? [];
+    const applyTrackOverrides = (layer: TextLayerConfig): TextLayerConfig => {
+      if (tracks.length === 0) return layer;
+      const ov = evaluateKeyframeTracks(tracks, layer.id, ts);
+      if (
+        ov.x === undefined &&
+        ov.y === undefined &&
+        ov.scale === undefined &&
+        ov.rotation === undefined &&
+        ov.opacity === undefined
+      ) {
+        return layer;
+      }
+      return {
+        ...layer,
+        position: {
+          x: ov.x !== undefined ? ov.x : layer.position.x,
+          y: ov.y !== undefined ? ov.y : layer.position.y,
+        },
+        scale: ov.scale !== undefined ? ov.scale : layer.scale,
+        rotation: ov.rotation !== undefined ? ov.rotation : layer.rotation,
+        opacity: ov.opacity !== undefined ? ov.opacity : layer.opacity,
+      };
+    };
+
     const allGraphics = input.graphicLayers ?? [];
     const behindGraphics = allGraphics.filter((g) => g.visible && g.zIndex <= fgZ);
     const frontGraphics = allGraphics.filter((g) => g.visible && g.zIndex > fgZ);
@@ -125,10 +152,10 @@ export class BillboardCompositor {
       renderMotionGraphic(baseCtx, g, width, height, ts);
     }
 
-    // 2. Draw text layers positioned BEHIND foreground using bounded cache
-    const behindTexts = sortedLayers.filter(
-      (l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible
-    );
+    // 2. Draw text layers positioned BEHIND foreground using bounded cache (with live keyframe overrides)
+    const behindTexts = sortedLayers
+      .filter((l): l is TextLayerConfig => l.type === 'text' && l.zIndex <= fgZ && l.visible)
+      .map(applyTrackOverrides);
     for (const textLayer of behindTexts) {
       const cached = this.textRenderer.getCachedLayerCanvas(
         textLayer,
@@ -148,9 +175,9 @@ export class BillboardCompositor {
       input.maskWidth > 0 &&
       input.maskHeight > 0;
 
-    const frontTexts = sortedLayers.filter(
-      (l): l is TextLayerConfig => l.type === 'text' && l.zIndex > fgZ && l.visible
-    );
+    const frontTexts = sortedLayers
+      .filter((l): l is TextLayerConfig => l.type === 'text' && l.zIndex > fgZ && l.visible)
+      .map(applyTrackOverrides);
 
     const usedWebGL = this.tryRenderWebGL2(
       input.targetCanvas,

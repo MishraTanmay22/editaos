@@ -11,7 +11,7 @@ import {
   setTextLayerOrder,
   updateTextLayer,
 } from '@/engine/billboard/BillboardConfig';
-import type { MotionGraphicLayer } from '@/types/phase4';
+import type { AnimationTrack, MotionGraphicLayer } from '@/types/phase4';
 import Phase3Controls from './editor/Phase3Controls';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -58,6 +58,7 @@ export default function BillboardWorkspace() {
   const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
   const [subjectBounds, setSubjectBounds] = useState<SubjectBounds | null>(null);
   const [graphicLayers, setGraphicLayers] = useState<MotionGraphicLayer[]>([]);
+  const [animationTracks, setAnimationTracks] = useState<AnimationTrack[]>([]);
 
   const [maskConfig, setMaskConfig] = useState<MaskRefinementConfig>(DEFAULT_MASK_REFINEMENT);
   const [billboardConfig, setBillboardConfig] = useState<BillboardConfig>(() =>
@@ -545,10 +546,20 @@ export default function BillboardWorkspace() {
                 videoWidth={videoMeta?.width ?? 1280}
                 videoHeight={videoMeta?.height ?? 720}
                 videoDurationSec={videoMeta?.durationSec ?? 30}
+                currentTimeSec={playback.currentTimeSec}
+                onSeek={(t) => {
+                  pipelineRef.current?.resetProcessing();
+                  pipelineRef.current?.playback.seek(t);
+                }}
                 graphicLayers={graphicLayers}
                 onChangeGraphicLayers={(nextLayers) => {
                   setGraphicLayers(nextLayers);
                   pipelineRef.current?.setGraphicLayers(nextLayers);
+                }}
+                animationTracks={animationTracks}
+                onChangeAnimationTracks={(nextTracks) => {
+                  setAnimationTracks(nextTracks);
+                  pipelineRef.current?.setAnimationTracks(nextTracks);
                 }}
               />
               {suggestions.length > 0 && (

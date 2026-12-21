@@ -12,7 +12,7 @@ import { getPlacementSuggestions } from './geometry/PlacementEngine';
 import { extractBackgroundColours } from './colour/ColourExtractor';
 import { analyzeVideoRepresentativeColours } from './colour/FrameColourAnalyzer';
 import type { ExtractedVideoColours } from '@/types/phase3';
-import type { MotionGraphicLayer } from '@/types/phase4';
+import type { AnimationTrack, MotionGraphicLayer } from '@/types/phase4';
 import type { WorkerRequest, WorkerResponse } from '@/workers/segmentation.worker';
 import {
   DEFAULT_MASK_REFINEMENT,
@@ -81,6 +81,7 @@ export class BillboardPipeline {
   private maskConfig: MaskRefinementConfig = { ...DEFAULT_MASK_REFINEMENT };
   private billboardConfig: BillboardConfig = createDefaultBillboardConfig();
   private graphicLayers: MotionGraphicLayer[] = [];
+  private animationTracks: AnimationTrack[] = [];
   private callbacks: PipelineCallbacks;
   private unsubPlayback: (() => void) | null = null;
   private disposed = false;
@@ -228,6 +229,15 @@ export class BillboardPipeline {
     return this.graphicLayers;
   }
 
+  public setAnimationTracks(tracks: AnimationTrack[]): void {
+    this.animationTracks = tracks;
+    this.rerenderLastPair();
+  }
+
+  public getAnimationTracks(): AnimationTrack[] {
+    return this.animationTracks;
+  }
+
   public extractCurrentFrameColours(): ExtractedVideoColours | null {
     if (!this.lastPair) return null;
     const sampleW = 128;
@@ -249,12 +259,36 @@ export class BillboardPipeline {
     );
   }
 
-  public async analyzeRepresentativeVideoColours(): Promise<ExtractedVideoColours | null> {
+  public async analyzeRepresentativeVideoColours(
+    signal?: AbortSignal
+  ): Promise<ExtractedVideoColours | null> {
     const meta = this.videoSource.getMetadata();
     if (!meta?.objectUrl) {
       return this.extractCurrentFrameColours();
     }
-    const multi = await analyzeVideoRepresentativeColours(meta.objectUrl);
+    const seg = this.segmenter;
+    let syntheticTs = Math.floor(performance.now()) + 1000000;
+    const multi = await analyzeVideoRepresentativeColours(meta.objectUrl, {
+      signal,
+      segmentSample: seg
+        ? (canvas) => {
+            try {
+              const raw = seg.segmentFrame(
+                canvas as unknown as ImageBitmap,
+                syntheticTs++
+              );
+              if (!raw) return null;
+              const mask = new Uint8ClampedArray(raw.width * raw.height);
+              for (let i = 0; i < mask.length; i++) {
+                mask[i] = raw.confidence[i] >= 0.5 ? 255 : 0;
+              }
+              return { width: raw.width, height: raw.height, mask };
+            } catch {
+              return null;
+            }
+          }
+        : undefined,
+    });
     return multi ?? this.extractCurrentFrameColours();
   }
 
@@ -270,6 +304,7 @@ export class BillboardPipeline {
       maskHeight: this.lastPair.maskHeight,
       config: this.billboardConfig,
       graphicLayers: this.graphicLayers,
+      animationTracks: this.animationTracks,
       timestampSec: this.lastPair.timestampMs / 1000,
       onFontLoaded: () => {
         this.rerenderLastPair();
